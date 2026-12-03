@@ -13,6 +13,7 @@ import { fileURLToPath } from 'url'
 import fsDownloadFileVerify from 'wsemi/src/fsDownloadFileVerify.mjs'
 import fsGetBinManifestEntry from 'wsemi/src/fsGetBinManifestEntry.mjs'
 import fsEnsureBins from 'wsemi/src/fsEnsureBins.mjs'
+import nowDay2str from 'wsemi/src/nowDay2str.mjs'
 
 
 //---- 廠商檔之設定(只改這段) ----
@@ -89,7 +90,7 @@ async function getText(fetch, url) {
 async function genBinManifest(opt) {
     let { pkgName, fdWork, tag = '' } = opt
     let fetch = opt.fetch || globalThis.fetch
-    let date = opt.date || new Date().toLocaleDateString('sv-SE') //本機日期(YYYY-MM-DD)
+    let date = opt.date || nowDay2str() //本機日期(YYYY-MM-DD)
     let api = `https://api.github.com/repos/${vendor.repo}/releases`
     let urlOf = (t, name) => `https://github.com/${vendor.repo}/releases/download/${t}/${name}`
 

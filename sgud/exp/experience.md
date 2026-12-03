@@ -18,7 +18,15 @@
 - 工具輸出的反斜線:以 shell heredoc 寫入含 `\\` 的程式碼時反斜線可能被折半(曾使測試字串少一個 `\`);含跳脫字元的程式碼一律用 Write/Edit 工具,寫後 Grep 回驗.
 - **瀏覽器啟動改經 w-playwright 之遷移(2026-11-13,排程第 442 項;規則 R16)**:①**接線測試的「修前紅」不必啟動任何瀏覽器**:修前 `capture` 仍直接用 Playwright,若照常跑會真的起 headless shell;改為先裝好 `w-playwright`(與舊 `playwright` 並存)、寫測試後,以環境變數 `PLAYWRIGHT_BROWSERS_PATH=<空資料夾>` 跑 `--grep 接線`——直接引用 Playwright 者找不到執行檔而失敗(`Executable doesn't exist`,紅),已改經 w-playwright 者走 `setBrowserTypeForTest` 替身而不受影響.該變數在 Playwright 載入時讀取,須於行程啟動前設(`PLAYWRIGHT_BROWSERS_PATH=… node quiet-run.mjs …`,子行程繼承).②測試用之 `executablePath` 一律指向不存在之檔案(通道 `msedge` 的轉傳案也如此):接線失效時 Playwright 以執行檔優先、因缺檔而失敗,不會起真 Edge;這使得「通道轉傳」可在不安裝、不啟動 Edge 下測.③變異驗證不必起瀏覽器:把 `capture` 改回直接引用 `playwright-core`(R-PW-ONLY 掃描與接線案轉紅)、刪除 `executablePath`/`channel` 轉傳行(通道案轉紅),皆在空瀏覽器路徑下跑,三項皆被抓到.④`import wpw from 'w-playwright'` 於 mocha ESM 可用(主檔為 UMD,default 互通);`setBrowserTypeForTest` 之替身不呼叫 `next` 即不會啟動瀏覽器.⑤`W_PLAYWRIGHT_LOGON_GUARD=1` 時,有頭/通道的替身案每案多約 70 毫秒(守門在呼叫替身前先讀一次錯誤次數,讀取為唯讀),headless shell 路徑不讀.⑥盤點正則本身寫在測試原始碼中時,正例字串須拆開組成(如以 `${q('playwright')}` 拼),否則盤點會命中測試檔自己.
 
-## 外部執行檔(k6;2026-10-29 改造,規格見 `C:\opensrcOper\dspec\外部執行檔之存放下載校驗與離線.md`)
+## 日期與時間(2026-12-04,改用 wsemi,規則 R17)
+
+- **不要用「現在」函數之字串再解析回時刻**(第一版即如此,15 案全綠仍有錯,由外審抓出):`nowms2str()` 之偏移經 dayjs 捨入至 15 分(歷史時區解析回來偏離),使用端改 dayjs 全域語系時輸出非 ASCII 數字、解析拋 `RangeError`,年份超出 0000～9999 時固定位置切字串會切壞.wsemi 的 `now*` 系不收指定時刻;要同一時刻之本機字串與 UTC 戳記,取一次 `Date`,本機字串用 `dayjs(d).locale('en').format(…)`(不含偏移欄位即不受捨入影響),UTC 用 `d.toISOString()`.
+- **全域語系之探測**:`dayjs.extend(preParsePostFormat)` 加 `dayjs.locale('ar')` 後數字變阿拉伯文數字(只設語系、不掛外掛時不變);`.locale('en')` 之實例不受影響.測試先斷言語系確已生效(同一 dayjs 之年份非 ASCII),否則假綠.
+- **固定「現在」且指定時區之測試**:子行程以 `env.TZ` 指定時區,於載入被測模組前把 `globalThis.Date` 換成只改「無參數建構」之子類別(`test/tools/dateChild.mjs`);有參數之建構與 `Date.now()` 不動,期間量測與計時器照常.子行程回報 `getTimezoneOffset()`,父行程先斷言時區已生效.要抓「呼叫兩次現在」,讓假時鐘每次呼叫前進 1 小時.
+- **不需真 k6 即可走完主函數 smoke**:`k6Path: process.execPath`,子行程之工作目錄放 `version`(印版本)與 `run`(`process.exit(0)`)兩個無副檔名腳本;彙總不存在視為安全閘觸發,仍會產出結果資料夾、`meta.json` 與報告.
+- **在 `npm pack` 解開之目錄跑全套**:包內沒有 `.gitignore`/`.npmignore`,`unit-binManifest` 之 npm 包案會把誘餌檔算進包而紅;沒有 `bin-cache/` 則實跑 12 案略過(以環境變數 `W_BIN_CACHE` 經 `quiet-run` 指向原快取未生效,原因未查).把兩個忽略檔與 `bin-cache/` 複製進去後 182 全過(2026-12-04).
+
+## 外部執行檔(k6;2026-10-29 改造,規格見主控之跨套件規格〈外部執行檔之存放下載校驗與離線〉)
 
 - **主幹模式的每次呼叫都會先取一次主幹清單**:不論快取是否命中,連網模式(未離線)`fsEnsureBins` 先請求 `raw.githubusercontent.com/yuda-lyu/w-scan-stress/master/bin/manifest.json`(上限 1MB,逾時 `stallMs` 30 秒);推 GitHub 前主幹尚無該檔(404)時退回包內基準清單.測試中第二次呼叫「不重新下載」的斷言是 zip 請求數不變,而非零請求;零請求要 `offline: true`.
 - **測試主幹清單的陷阱**:基準清單與測試伺服器回的主幹清單相同時,改基準清單(如竄改 `extract` 校驗值)不會生效——主幹清單會取代它.要測基準清單的行為,伺服器須回 500/無效(`trunk: '500'`),否則測的是主幹清單(曾因此誤判為「extract 不符仍成功」).

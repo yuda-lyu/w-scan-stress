@@ -123,13 +123,13 @@
 - 盤點:`grep -ohE "opt\.[A-Za-z0-9_]+" src/WScanStress.mjs src/config.mjs | sort -u`(含註解中者,測試只取程式碼行);`node node_modules/mocha/bin/mocha.js --no-parallel test/unit-docs.test.mjs`.
 - 站點全集:`opt` 鍵共 19 個(buildScenario、scenario、getSessions、releaseSessions、fpPending、mode、levels、ramp、dur、gap、batchPerHost、gate、label、k6Path、offline、procPorts、labels、meta、quiet),以測試擷取為準.
 
-### R14 外部執行檔(k6.exe)之存放、下載、校驗與離線(摘要;制式規格全文見 `C:\opensrcOper\dspec\外部執行檔之存放下載校驗與離線.md`)
+### R14 外部執行檔(k6.exe)之存放、下載、校驗與離線(摘要;制式規格全文見主控之跨套件規格〈外部執行檔之存放下載校驗與離線〉)
 
 - 本套件為 **C 類、主幹模式**(登記於主控帳本 G10:壓測工具須保持新版,使用者 2026-10-28 選):唯一之外部執行檔為廠商檔 `k6.exe`(grafana/k6 Windows zip 內),**不鏡像入 repo**(S3).清單 `bin/manifest.json`(`mode: "floating"`,`manifestPath` 預設)記 k6 版本標籤之資產網址(`https://github.com/grafana/k6/releases/download/<tag>/k6-<tag>-windows-amd64.zip`,不得 `releases/latest`)、zip 與解出之 `k6.exe` 各一組 sha256/大小,`note` 載明核對依據(M2、M3).
 - 套件端只做三件事(E2):①清單由 `toolg/genBinManifest.mjs` 產生(不手寫;查 k6 最新版 → 下載 zip 與 `k6-<tag>-checksums.txt` → 核對 checksums、API digest、大小 → 解出 `k6.exe` 自算 → 產清單 → 以 `fsEnsureBins` 做 schema 檢核;`--tag`、`--dry`);②`src/ensureBins.mjs` 轉呼叫 wsemi `fsEnsureBins('bin/manifest.json', { ...opt, pkgRoot })`(不轉傳 `floatingManifestUrl`);③`WScanStress` 未給 `k6Path` 時以 `ensureBins({ names: 'k6.exe' })` 取得路徑後才 `k6Version`/`runK6`(且在取 session 之前),並以靜態屬性 `WScanStress.ensureBins` 匯出.不得另寫下載、快取、校驗、解壓.
-- 存放(S1、S5):`.npmignore` 首段為 `.gitignore` 之逐行抄錄(含 `/bin-cache/`),其後只加第 1 條(外部執行檔與其附屬)之排除項 `/bin/*`、`!/bin/manifest.json`、`/test/_tmp/`(`C:\opensrcOper\dspec\自有套件之npm發布範圍.md` 原則 2、3);`sgud/`、`docs/`、`test/`(含 `test/tools/`)、`toolg/` 等依原則 1、4 隨包,不得排除;`.gitignore` 列 `/bin-cache/`;`.gitattributes` 設 `bin/** binary`;無 `postinstall`(D1).UMD 打包之 external/globals 見 R11.
+- 存放(S1、S5):`.npmignore` 首段為 `.gitignore` 之逐行抄錄(含 `/bin-cache/`),其後只加第 1 條(外部執行檔與其附屬)之排除項 `/bin/*`、`!/bin/manifest.json`、`/test/_tmp/`(主控之跨套件規格〈自有套件之npm發布範圍〉原則 2、3);`sgud/`、`docs/`、`test/`(含 `test/tools/`)、`toolg/` 等依原則 1、4 隨包,不得排除;`.gitignore` 列 `/bin-cache/`;`.gitattributes` 設 `bin/** binary`;無 `postinstall`(D1).UMD 打包之 external/globals 見 R11.
 - 取得順序(O2):快取(`<套件根>/bin-cache/<sha256>/k6.exe`,或 `W_BIN_CACHE`/`ensureBins({ cacheDir })`,命中亦校驗)→ 鏡像(`W_BIN_MIRROR`,`<鏡像>/w-scan-stress/<sha256>/<name>`)→ 清單之版本標籤網址;主幹模式連網時先取 GitHub 主幹清單,取不到/不合格式時用包內基準清單(M5);離線(`W_BIN_OFFLINE=1` 或 `opt.offline`)缺檔為 `E_OFFLINE_MISSING`(訊息只含檔名與準備方法,不含 sha256、大小與路徑〔V20,wsemi 1.9.64 起〕;sha256、大小、`cachePath`、`mirrorPath` 在 `err.missing[]`,README〈外部執行檔〉有讀取範例).
-- 盤點:`node C:/opensrcOper/tools/scan-bins.mjs --only w-scan-stress`(應為 OK);`npm pack --dry-run --json`(無 exe/dll/node/msi/zip/7z/gz/tgz,`bin/` 下只有 `manifest.json`,無 `CLAUDE*.md`、`tmp/`、`test/_tmp/`、`.env`;`sgud/state/state.md` 與 `test/tools/*` 在包內;本套件無執行期大小上限斷言,量測值:`src/`+`dist/`+`bin/` 共 13 檔 392889 位元組、單檔最大 165122);`grep -nE "fetch\(|api\.github|releases/latest|tar\.exe|fsDownloadFile[^V]" src/*.mjs`(程式碼行須無輸出).
+- 盤點:主控工具 `scan-bins.mjs --only w-scan-stress`(掃描外部執行檔之存放,應為 OK);`npm pack --dry-run --json`(無 exe/dll/node/msi/zip/7z/gz/tgz,`bin/` 下只有 `manifest.json`,無 `CLAUDE*.md`、`tmp/`、`test/_tmp/`、`.env`;`sgud/state/state.md` 與 `test/tools/*` 在包內;本套件無執行期大小上限斷言,量測值:`src/`+`dist/`+`bin/` 共 13 檔 392889 位元組、單檔最大 165122);`grep -nE "fetch\(|api\.github|releases/latest|tar\.exe|fsDownloadFile[^V]" src/*.mjs`(程式碼行須無輸出).
 - 對應測試:`unit-binManifest.test.mjs`(S1/S5/T1 含誘餌檔,打包檢查依 dspec〈自有套件之npm發布範圍〉原則 2〈套件測試之 npm 包檢查〉①:不得入包只列外部執行檔與壓縮檔、`bin/` 除 `manifest.json` 外之檔、`CLAUDE*.md`、`tmp/`、`test/_tmp/`、`.env`,並斷言 `sgud/state/state.md` 與 `test/tools/` 現有之檔隨包、T2 改驗網址形式、M1~M3、D1、E4、R11、README 〈外部執行檔〉)、`api-ensureBins.test.mjs`(T3~T8、E2 不轉傳、D3 與 cwd 無關、環境變數、主函數接線:攔截全域 `fetch` 與 `child_process.spawn`/`spawnSync`,斷言啟動者為 `ensureBins` 回傳之路徑)、`unit-genBinManifest.test.mjs`(更新工具,本機伺服器)、`unit-WScanStress.test.mjs`(真 k6 經鏡像取得並實跑)、`unit-docs.test.mjs`.
 - k6 之真檔(zip 約 30MB)不入 repo,故下載路徑(T3、T4、T8)以「與真清單同形之合成清單」驗證(沿用真清單之網址、鍵名、成員路徑,僅校驗值換成合成內容之值,套件根為暫存夾內之副本),真清單本身由 T6(經 `src/ensureBins.mjs` 離線缺檔,`err.missing[]` 含真清單之值、訊息不帶值)與 schema 檢核案驗證;真 k6 之取得與實跑僅在快取已暖時執行.
 - 更新 k6(U2、U3):`node toolg/genBinManifest.mjs`(`--dry` 乾跑)→ `npm test` → 與程式一併推 GitHub 主幹即生效;包內基準清單於下次發布時隨包更新.
@@ -168,6 +168,24 @@
 
 - 對應測試:`unit-pwOnly.test.mjs`(盤點正則之正反例與範圍非空、無直接匯入、`package.json` 之宣告)、`unit-capture.test.mjs`〈啟動經 w-playwright(接線)〉(預設啟動點之選項含守門、通道與執行檔轉傳、注入者不經 capture 啟動且注入 `wpw.launchChromium` 者含守門、缺檔之 `E_BROWSER_MISSING`);變異(2026-11-13):改回直接引用 `playwright-core` 啟動、移除 `executablePath` 轉傳、移除 `channel` 轉傳,皆有測試轉紅.
 
+### R17 日期與時間字串經 wsemi,不自寫(2026-12-04,使用者裁示:日期處理優先用 wsemi 之日期函數)
+
+- 內容:①結果資料夾名之 `<時間>` 為**本機時間** `YYYY-MM-DD_HHmm`(給本機使用者辨識,故不改用 UTC),年份固定四位數,數字固定 ASCII;`meta.json` 之 `time`(預設,`opt.meta` 之同名鍵可覆蓋)為**同一時刻**之 UTC ISO 8601(毫秒,如 `2026-10-18T11:11:00.000Z`).只取一次 `Date`(`d`),`ts = dayjs(d).locale('en').format('YYYY-MM-DD_HHmm')`、`meta.time = d.toISOString()`.②`toolg/genBinManifest.mjs` 之預設查得日為本機今日 `nowDay2str()`.③不自寫曆法或時間格式:`src`、`toolg` 不得以 `getFullYear`/`getMonth`/`getDate`/`getHours`/`getMinutes`/`padStart` 組日期字串,不得以 `toLocale*` 取日期.④日期處理優先用 wsemi 之函數(深層路徑 `wsemi/src/<名>.mjs`);**wsemi 無對應函數者才直接 `import dayjs`**(主控之跨套件規格〈自有套件之共用依賴宣告〉二),`dayjs` 由 wsemi 提供,`package.json` 不宣告.
+- ①何以用 dayjs 而非 wsemi:wsemi 之 `now2str`/`nowms2str`/`nowDay2str`/`now2strp` 只取「現在」,不收指定時刻.曾以 `nowms2str()` 切字串、再解析回 `meta.time`,外審實測三種與改前不同(已重現):dayjs 把偏移捨入至 15 分,歷史時區之 `meta.time` 偏離實際時刻(Africa/Monrovia 1970 差 30 秒);使用端改 dayjs 全域語系(`preParsePostFormat`＋`ar`)時再解析拋 `RangeError`(發生於取得 session 之後);年份超出 0000～9999 時切壞字串.`dayjs(d).format` 不含偏移欄位,`locale('en')` 使全域語系不影響.wsemi 若增「格式化指定時刻」之函數即改用(已寫回饋).
+- 盤點:`grep -nE "new Date|getFullYear|getMonth\(|getDate\(|getHours|getMinutes|padStart|toLocale|dayjs" src/*.mjs src/*.js toolg/*.mjs`.目前命中之日期相關者只應為:`src/WScanStress.mjs` 之 `import dayjs`、`const d = new Date()`、`dayjs(d).locale('en')`、檔內說明註解,與 `src/capture.mjs` 之 `new Date().toISOString()`;另有兩處非日期用途之 `padStart`(`src/WScanStress.mjs` 之 `vusNNN` 補零、`src/report.mjs` 之欄位對齊).`grep -n "\"dayjs\"" package.json`(須無).
+- 站點全集與判準:
+
+| 站點 | 作法 | 判準 |
+| --- | --- | --- |
+| `src/WScanStress.mjs` 結果資料夾名之時間段 | `dayjs(d).locale('en').format('YYYY-MM-DD_HHmm')` | 已套(wsemi 無對應,依④) |
+| `src/WScanStress.mjs` `meta.time` | `d.toISOString()`(同一 `Date`) | 刻意不套 wsemi(原生 UTC 時刻戳記) |
+| `toolg/genBinManifest.mjs` 預設查得日 | `nowDay2str()`(維護者執行之工具,不處理使用端改全域語系之情形) | 已套 |
+| `src/capture.mjs` 擷取結果之 `time` | 原生 `new Date().toISOString()`(UTC 時刻戳記,非曆法運算或自寫格式;wsemi 無 UTC ISO 之現在函數,`nowms2str` 為本機偏移格式,改用會改變輸出格式) | 刻意不套 |
+| `src/WScanStress.mjs` `t0`/`sec`、`src/capture.mjs` 之 `t0`、`src/procStat.mjs` 取樣之 `t` | `Date.now()` 為期間量測,非日期處理 | 不涉及 |
+| `src/k6Scenario.js` 之 `Date.now()` | 由 k6 執行,不引用函式庫(R01 之打包界線) | 不涉及 |
+
+- 對應測試:`unit-dateTime.test.mjs`(子行程以 `env.TZ` 指定 7 個時區〔Asia/Taipei、UTC、America/New_York、Pacific/Kiritimati、America/St_Johns、Asia/Kathmandu、Africa/Monrovia〕並斷言 `getTimezoneOffset()` 已生效;跨年、閏日、跨月、月日時分個位數補零、半小時與 45 分偏移、夏令重疊兩次、歷史時區之非 15 分偏移、年份 0099;同一時刻以前進式假時鐘驗;使用端改 dayjs 全域語系;工具之查得日).測試走 `src` 之 ESM;`dist` UMD 於重產後另以打包安裝驗證.
+
 ## 2. 規則 → 測試對照
 
 | 規則 | 測試檔 | 案例 |
@@ -181,6 +199,7 @@
 | R13 | `unit-report.test.mjs`、`unit-compare.test.mjs` | fixtures 在 `test/fixtures/run`(唯讀,有雜湊快照);級距不完整/損毀/排序/零門檻/邊界 |
 | 擷取 | `unit-capture.test.mjs` | 實擷需受管之 headless shell(`await wpw.ensureChromium()` 取得);事件處理用假瀏覽器(階段歸屬、事件錯誤、排空、fpBase) |
 | R16 | `unit-pwOnly.test.mjs`、`unit-capture.test.mjs` | 無直接匯入 playwright/playwright-core 與 `package.json` 宣告;預設啟動點經 w-playwright(`setBrowserTypeForTest` 替身,不啟動瀏覽器)、通道與執行檔轉傳、注入、缺檔 `E_BROWSER_MISSING` |
+| R17 | `unit-dateTime.test.mjs` | 結果資料夾時間段與 `meta.time`(多時區、邊界、單一時刻)、清單工具之預設查得日 |
 | R14 | `unit-binManifest.test.mjs`、`api-ensureBins.test.mjs`、`unit-genBinManifest.test.mjs`、`unit-WScanStress.test.mjs` | 清單與打包(T1/T2)、取得(T3~T8)、主函數接線、更新工具、真 k6 經鏡像實跑 |
 | R15 | `unit-procStat.test.mjs`、`unit-report.test.mjs`、`unit-WScanStress.test.mjs` | 依埠找行程:替身(netstat 有列、狀態錯置、反列 LISTENING、漏列、查詢失敗、多 PID、埠號不合法)＋真實監聽＋真實失敗;`{error}` 之報告;呼叫鏈(日誌、sys.json、報告) |
 

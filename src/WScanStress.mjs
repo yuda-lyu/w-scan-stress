@@ -12,6 +12,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import { join, resolve, dirname } from 'node:path'
+import dayjs from 'dayjs' //由 wsemi 提供(本套件不另宣告)
 import { normOpt } from './config.mjs'
 import ensureBins from './ensureBins.mjs'
 import { validateScenario, summarizeScenario, collectSecrets, maskDeep, maskFile, releaseAll } from './scenario.mjs'
@@ -57,7 +58,7 @@ const savePending = (pending, fps, log) => {
  * k6：k6.exe不含於npm包，首次使用時經ensureBins依bin/manifest.json取得並校驗(SHA-256與大小)：先查快取，再查環境變數W_BIN_MIRROR之鏡像，最後自k6官方發布(版本標籤之資產網址)下載；本套件為主幹模式，執行時先取GitHub主幹之最新清單，取不到時用包內基準清單。快取預設為套件根之bin-cache/，可由W_BIN_CACHE改位置；以opt.offline(或W_BIN_OFFLINE=1)不連網，或以opt.k6Path指定執行檔而不取得。詳見README〈外部執行檔〉。k6腳本不引用網路上之函式庫
  *
  * @class
- * @param {String} fdOut 輸入輸出資料夾路徑字串，每次執行於其下建立<時間>_<標籤>之結果資料夾
+ * @param {String} fdOut 輸入輸出資料夾路徑字串，每次執行於其下建立<時間>_<標籤>之結果資料夾(同名已存在者再加_2等序號)，<時間>為本機時間YYYY-MM-DD_HHmm，meta.json之time預設為同一時刻之UTC(ISO 8601)
  * @param {Object} opt 輸入設定物件
  * @param {Function} [opt.buildScenario] 輸入產生情境之函數，傳入{sessions,nVus}，回傳情境物件(或其Promise)，與opt.scenario擇一給予
  * @param {Object} [opt.scenario] 輸入情境物件，與opt.buildScenario擇一給予
@@ -189,10 +190,10 @@ async function WScanStress(fdOut, opt = {}) {
     const outDir = resolve(fdOut)
     const quiet = opt.quiet === true
 
-    //結果資料夾名稱含時間避免覆蓋
+    //結果資料夾名稱含時間(本機時間)避免覆蓋; meta.time 取自同一個 d
+    //wsemi 無格式化指定時刻之函數, 故用其提供之 dayjs; 以 locale('en') 固定 ASCII 數字, 不受使用端改 dayjs 全域語系影響
     const d = new Date()
-    const p2 = (n) => String(n).padStart(2, '0')
-    const ts = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}_${p2(d.getHours())}${p2(d.getMinutes())}`
+    const ts = dayjs(d).locale('en').format('YYYY-MM-DD_HHmm')
 
     log('════════════════════════════════════════════')
     log(' WScanStress 壓力測試')
