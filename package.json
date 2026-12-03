@@ -1,13 +1,13 @@
 {
   "name": "w-scan-stress",
-  "version": "1.0.55",
+  "version": "1.0.56",
   "main": "dist/w-scan-stress.umd.js",
   "dependencies": {
-    "w-playwright": "^1.0.8",
-    "wsemi": "^1.9.94"
+    "w-playwright": "^1.0.9",
+    "wsemi": "^1.9.95"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.33"
+    "w-package-tools": "^1.1.34"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
