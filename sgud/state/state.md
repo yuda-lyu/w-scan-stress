@@ -10,13 +10,14 @@
 | **依埠找監聽行程(`procPorts` 之資源記錄)**:`src/procStat.mjs` 之 `pidOfPort`/`snapProcs`/`listSnapErrors` | 完成(2026-10-30):經 wsemi 1.9.32 `execProcessPortPidsSync`(netstat 查無再 `Get-NetTCPConnection`,不依狀態欄);`pidOfPort` 回 PID 數字陣列,失敗拋錯;`snapProcs` 失敗記 `{ error }`,日誌/`sys.json`/報告皆列;多 PID 取最小者;每埠每次查詢約 1 秒(本機 OS) | R15、R05、R13 | `unit-procStat`、`unit-report`、`unit-WScanStress` |
 | 瀏覽器擷取 `src/capture.mjs` | 完成(不在 `dist` 內);2026-11-13 起預設啟動點經 `w-playwright` 之 `launchChromium`(`dependencies` 為 `w-playwright ^1.0.1`,已移除 `playwright`;`playwright-core` 精確 1.64.1 由其帶入);啟動失敗為帶 `code` 之固定詞彙錯誤(`E_BROWSER_MISSING` 等);不自動下載;README〈擷取〉與 jsdoc 已寫安裝/離線/守門參數/Chrome、Edge 驗證狀態 | R16 | `unit-capture`(〈實擷〉3 案需受管 headless shell:`await wpw.ensureChromium()`;〈啟動經 w-playwright(接線)〉4 案以替身不啟動瀏覽器)、`unit-pwOnly` |
 | 文件與程式同步(README、jsdoc、`g.mjs`、opt 鍵) | 完成 | R12 | `unit-docs` |
-| 日期與時間字串不自寫(結果資料夾名之本機時間、`meta.time`、清單工具之查得日) | 完成(2026-12-04):資料夾名 `dayjs(d).locale('en').format`(wsemi 無「格式化指定時刻」之函數;`dayjs` 由 wsemi 提供、不宣告)、`meta.time` 同一 `Date`、查得日 `nowDay2str()`;相依 `wsemi ^1.9.97`;`dist` 已以 `toolg/gDistRollup.mjs` 重產(UMD 內含 dayjs) | R17 | `unit-dateTime`(子行程 `env.TZ`,18 案) |
+| 日期與時間字串不自寫(結果資料夾名之本機時間、`meta.time`、清單工具之查得日) | 完成(2026-12-04,第 866 項):資料夾名取自 wsemi `date2str(d)` 之年月日時分,時間無效或換算後年份超出 0000～9999 於取 k6、取 session、建夾之前拋錯;`meta.time` 同一 `Date`、查得日 `nowDay2str()`;相依 `wsemi ^1.9.98`;`src` 不匯入 dayjs,`dist` 已重產且不含 dayjs(測試工具 `test/tools/dateChild.mjs` 仍匯入 dayjs 以模擬使用端全域語系) | R17 | `unit-dateTime`(子行程 `env.TZ`,35 案) |
 | **外部執行檔 k6.exe 之存放、下載、校驗與離線**(主控之跨套件規格〈外部執行檔之存放下載校驗與離線〉) | 完成(2026-10-29):C 類、主幹模式;`bin/manifest.json` 記 k6 v2.3.0 版本標籤資產網址與校驗值;`src/ensureBins.mjs` 轉呼叫 wsemi 1.9.27 `fsEnsureBins`;`WScanStress` 經它取得 k6;已移除 `src/download.mjs`、`fdTools`、`TOOLS`;離線缺檔(`E_OFFLINE_MISSING`)訊息只列檔名與準備方法,sha256、大小、`cachePath`/`mirrorPath` 在 `err.missing[]`(wsemi 1.9.64 起,2026-11-18 測試與 README〈外部執行檔〉已跟進,套件端無包裝) | R14、R11、R09 | `unit-binManifest`、`api-ensureBins`、`unit-genBinManifest`、`unit-WScanStress`(末案:真 k6 經鏡像取得) |
 | k6 版本更新工具 `toolg/genBinManifest.mjs`(`--tag`、`--dry`) | 完成;已連網實跑:v2.3.0,乾跑 unchanged | R14 | `unit-genBinManifest` |
 
 ## 已知缺口與待辦
 
 - `CLAUDE.md`(本套件根,代理不得改)仍描述舊制:§1 之 `fdTools`/`src/download.mjs`/「預設自 GitHub latest release 下載」、§2 之 GitHub API 額度、§3、§4 錯誤訊息表(舊的 `[k6] 無法連網取得…`、`GitHub API <狀態碼>`)、§8 不可放寬表之行號(`src/WScanStress.mjs:185-186、210、216-227、340-358` 等已位移,`ensureAllTools`/`k6Version` 位置改變)、§9 之模組清單(含 `download.mjs`)與 `npm test` 會下載 k6、埠清單(新增 8094、8095).須由主控或使用者更新(已列入報告〈待裁示〉).
+- `CLAUDE.md` 之 §4 失敗訊息表缺 2026-12-04 新增之「系統時間無法表示為結果資料夾名之時間」(R17);§9 若列日期相依亦宜更新(代理不得改).
 - 實跑所需之 k6 取自快取:新複製之 repo 須於可連網環境執行一次 `ensureBins()` 暖 `bin-cache/`(見 experience);否則 `unit-WScanStress` 之實跑與「經鏡像取得」案略過(印出提示).
 - 清單對真實廠商檔之正確性:測試不連網,故只由 `toolg/genBinManifest.mjs`(產生時核對廠商 checksums)與首次真實使用(2026-10-29 實測)保證;`bin/manifest.json` 之校驗值不在測試中硬編(避免指紋測試).
 - wsemi 尚未實作項(規格 §6 E4):鏡像 `manifest-last.json` 退路、雜湊不符重取主幹清單、檔案組(本套件不需).主幹清單取不到時現行為直接用包內基準清單.
@@ -28,6 +29,8 @@
 - `README.md`〈Breaking changes〉已記 `pidOfPort`/`snapProcs`/`sys.json` 之介面改變(內部模組,不經主函數匯出);`CLAUDE.md` 之 §8 表(`src/procStat.mjs:7-8,19`「`maxBuffer` 放大、埠號須為整數」)描述的是舊 `pidOfPort`,現 `netstat` 不由本套件執行(R15),須由主控或使用者更新(代理不得改 `CLAUDE.md`).
 
 ## 最近一次驗證
+
+- 2026-12-04(ss866,結果資料夾時間改 wsemi `date2str`,第 866 項):`wsemi` 1.9.98;改前全套 185 通過(升版後須先修假時鐘:1.9.98 之 `nowDay2str` 改以 `Date.now()` 取現在);改後全套 202 通過、0 失敗、0 略過;eslint 與 jsdoc 通過;外審(sol 額度用盡,遞補 neon)6 條:5 條屬實已處置、1 條不採;改前原始碼跑最終版 `unit-dateTime` 紅 11 案;變異 14 項全被抓(2 項等價存活);新舊對拍 419 時區、1972-02 至 2100 之現代時刻 0 差;`npm pack` 裝入乾淨目錄(解析守門、移除 dayjs)驗兩入口通過.未發布(版本未改).
 
 - 2026-12-04(rwss,日期處理改用 wsemi／dayjs,第 846 項):改前全套 167 通過(wsemi 1.9.95 與升到 1.9.97 後各一次);改後全套 185 通過、0 失敗、0 略過,連跑 5 次;`unit-dateTime` 單跑 20 次各 18 通過;改前原始碼跑新測試紅 2 案(年份 0099 未補零,唯一差異);變異 12 項全被抓;eslint 0 錯;`npm pack` 裝入乾淨目錄(解析守門)後 UMD 與 `src` 兩入口檢查通過;解開之發布包補上忽略檔與 k6 快取後全套 185 通過;外審 sol 9 條已逐條核實處置.未發布(版本未改).
 

@@ -170,21 +170,21 @@
 
 ### R17 日期與時間字串經 wsemi,不自寫(2026-12-04,使用者裁示:日期處理優先用 wsemi 之日期函數)
 
-- 內容:①結果資料夾名之 `<時間>` 為**本機時間** `YYYY-MM-DD_HHmm`(給本機使用者辨識,故不改用 UTC),年份固定四位數,數字固定 ASCII;`meta.json` 之 `time`(預設,`opt.meta` 之同名鍵可覆蓋)為**同一時刻**之 UTC ISO 8601(毫秒,如 `2026-10-18T11:11:00.000Z`).只取一次 `Date`(`d`),`ts = dayjs(d).locale('en').format('YYYY-MM-DD_HHmm')`、`meta.time = d.toISOString()`.②`toolg/genBinManifest.mjs` 之預設查得日為本機今日 `nowDay2str()`.③不自寫曆法或時間格式:`src`、`toolg` 不得以 `getFullYear`/`getMonth`/`getDate`/`getHours`/`getMinutes`/`padStart` 組日期字串,不得以 `toLocale*` 取日期.④日期處理優先用 wsemi 之函數(深層路徑 `wsemi/src/<名>.mjs`);**wsemi 無對應函數者才直接 `import dayjs`**(主控之跨套件規格〈自有套件之共用依賴宣告〉二),`dayjs` 由 wsemi 提供,`package.json` 不宣告.
-- ①何以用 dayjs 而非 wsemi:wsemi 之 `now2str`/`nowms2str`/`nowDay2str`/`now2strp` 只取「現在」,不收指定時刻.曾以 `nowms2str()` 切字串、再解析回 `meta.time`,外審實測三種與改前不同(已重現):dayjs 把偏移捨入至 15 分,歷史時區之 `meta.time` 偏離實際時刻(Africa/Monrovia 1970 差 30 秒);使用端改 dayjs 全域語系(`preParsePostFormat`＋`ar`)時再解析拋 `RangeError`(發生於取得 session 之後);年份超出 0000～9999 時切壞字串.`dayjs(d).format` 不含偏移欄位,`locale('en')` 使全域語系不影響.wsemi 若增「格式化指定時刻」之函數即改用(已寫回饋).
-- 盤點:`grep -nE "new Date|getFullYear|getMonth\(|getDate\(|getHours|getMinutes|padStart|toLocale|dayjs" src/*.mjs src/*.js toolg/*.mjs`.目前命中之日期相關者只應為:`src/WScanStress.mjs` 之 `import dayjs`、`const d = new Date()`、`dayjs(d).locale('en')`、檔內說明註解,與 `src/capture.mjs` 之 `new Date().toISOString()`;另有兩處非日期用途之 `padStart`(`src/WScanStress.mjs` 之 `vusNNN` 補零、`src/report.mjs` 之欄位對齊).`grep -n "\"dayjs\"" package.json`(須無).
+- 內容:①結果資料夾名之 `<時間>` 為**本機時間** `YYYY-MM-DD_HHmm`(給本機使用者辨識,故不改用 UTC),年份固定四位數,數字固定 ASCII;`meta.json` 之 `time`(預設,`opt.meta` 之同名鍵可覆蓋)為**同一時刻**之 UTC ISO 8601(毫秒,如 `2026-10-18T11:11:00.000Z`).只取一次 `Date`(`d`),`tl = date2str(d)`(wsemi,`'YYYY-MM-DDTHH:mm:ss±HH:mm'`)、`ts = tl.slice(0, 16).replace('T', '_').replace(':', '')`、`meta.time = d.toISOString()`.`date2str` 之語意即本套件之語意:偏移含秒之歷史地方平時(約 1972 年以前)偏移取最接近之整分並依之換算,故與主機時鐘可能差 1 分鐘(跨時、跨日、跨年時年月日時隨之進退位);現今時刻無差.**無效時間或換算後之本機年份超出 0000～9999**(`date2str` 回 `''`,系統時鐘異常)於取得 k6、取 session、建立資料夾之前拋錯,不得以空字串組夾名.②`toolg/genBinManifest.mjs` 之預設查得日為本機今日 `nowDay2str()`.③不自寫曆法或時間格式:`src`、`toolg` 不得以 `getFullYear`/`getMonth`/`getDate`/`getHours`/`getMinutes`/`padStart` 組日期字串,不得以 `toLocale*` 取日期.④日期處理用 wsemi 之函數(深層路徑 `wsemi/src/<名>.mjs`);`src`、`toolg` 不 `import dayjs`(主控之跨套件規格〈自有套件之共用依賴宣告〉二之例外只在 wsemi 無對應函數時,本套件現無此情形),`package.json` 不宣告 `dayjs`;`dist` 不得內嵌 dayjs.
+- 沿革:2026-12-04 第 846 項因 wsemi 無「格式化指定時刻」之函數而用 `dayjs(d).locale('en').format`(曾以 `nowms2str()` 切字串再解析回 `meta.time`,外審實測三種與改前不同,不用);wsemi 1.9.98(第 864 項)增 `date2str`,同日第 866 項改用.
+- 盤點:`grep -nE "new Date|getFullYear|getMonth\(|getDate\(|getHours|getMinutes|padStart|toLocale|dayjs" src/*.mjs src/*.js toolg/*.mjs`.目前命中之日期相關者只應為:`src/WScanStress.mjs` 之 `const d = new Date()`、`d.toISOString()` 所用之同一 `d`,與 `src/capture.mjs` 之 `new Date().toISOString()`;另有兩處非日期用途之 `padStart`(`src/WScanStress.mjs` 之 `vusNNN` 補零、`src/report.mjs` 之欄位對齊);`dayjs` 命中須為 0.`grep -n "\"dayjs\"" package.json`(須無);`grep -c "dayjs" dist/w-scan-stress.umd.js.map`(須 0,發布前以 `node toolg/gDistRollup.mjs` 重產後).
 - 站點全集與判準:
 
 | 站點 | 作法 | 判準 |
 | --- | --- | --- |
-| `src/WScanStress.mjs` 結果資料夾名之時間段 | `dayjs(d).locale('en').format('YYYY-MM-DD_HHmm')` | 已套(wsemi 無對應,依④) |
+| `src/WScanStress.mjs` 結果資料夾名之時間段 | `date2str(d)` 取至分(回 `''` 即拋錯) | 已套 |
 | `src/WScanStress.mjs` `meta.time` | `d.toISOString()`(同一 `Date`) | 刻意不套 wsemi(原生 UTC 時刻戳記) |
-| `toolg/genBinManifest.mjs` 預設查得日 | `nowDay2str()`(維護者執行之工具,不處理使用端改全域語系之情形) | 已套 |
+| `toolg/genBinManifest.mjs` 預設查得日 | `nowDay2str()`(wsemi 1.9.98 起以 `Date.now()` 取現在、不經 dayjs,不受全域語系影響;系統年份超出 0000～9999 時回 `''`,維護者工具、時鐘異常之情形不另處理) | 已套 |
 | `src/capture.mjs` 擷取結果之 `time` | 原生 `new Date().toISOString()`(UTC 時刻戳記,非曆法運算或自寫格式;wsemi 無 UTC ISO 之現在函數,`nowms2str` 為本機偏移格式,改用會改變輸出格式) | 刻意不套 |
 | `src/WScanStress.mjs` `t0`/`sec`、`src/capture.mjs` 之 `t0`、`src/procStat.mjs` 取樣之 `t` | `Date.now()` 為期間量測,非日期處理 | 不涉及 |
 | `src/k6Scenario.js` 之 `Date.now()` | 由 k6 執行,不引用函式庫(R01 之打包界線) | 不涉及 |
 
-- 對應測試:`unit-dateTime.test.mjs`(子行程以 `env.TZ` 指定 7 個時區〔Asia/Taipei、UTC、America/New_York、Pacific/Kiritimati、America/St_Johns、Asia/Kathmandu、Africa/Monrovia〕並斷言 `getTimezoneOffset()` 已生效;跨年、閏日、跨月、月日時分個位數補零、半小時與 45 分偏移、夏令重疊兩次、歷史時區之非 15 分偏移、年份 0099;同一時刻以前進式假時鐘驗;使用端改 dayjs 全域語系;工具之查得日).測試走 `src` 之 ESM;`dist` UMD 於重產後另以打包安裝驗證.
+- 對應測試:`unit-dateTime.test.mjs`(子行程以 `env.TZ` 指定 7 個時區〔Asia/Taipei、UTC、America/New_York、Pacific/Kiritimati、America/St_Johns、Asia/Kathmandu、Africa/Monrovia〕並斷言 `getTimezoneOffset()` 已生效;跨年、閏日、跨月、月日時分個位數補零、半小時與 45 分偏移、夏令跳時與重疊、歷史地方平時之偏移取整分(含跨年進退位)、年份 0000/0099/9999 與 UTC 越界而本機在界內;年份 -1/10000、年界換算與無效時間之拒絕(含早於 k6 之取得與檢查、不取 session、不建資料夾);同一時刻以前進式假時鐘驗;使用端改 dayjs 全域語系;工具之查得日).假時鐘(`test/tools/dateChild.mjs`)兩種取「現在」之方式(`new Date()`、`Date.now()`)皆換——wsemi 之 `now*2str` 系用後者.測試走 `src` 之 ESM;`dist` UMD 於重產後另以打包安裝驗證.
 
 ## 2. 規則 → 測試對照
 
@@ -199,7 +199,7 @@
 | R13 | `unit-report.test.mjs`、`unit-compare.test.mjs` | fixtures 在 `test/fixtures/run`(唯讀,有雜湊快照);級距不完整/損毀/排序/零門檻/邊界 |
 | 擷取 | `unit-capture.test.mjs` | 實擷需受管之 headless shell(`await wpw.ensureChromium()` 取得);事件處理用假瀏覽器(階段歸屬、事件錯誤、排空、fpBase) |
 | R16 | `unit-pwOnly.test.mjs`、`unit-capture.test.mjs` | 無直接匯入 playwright/playwright-core 與 `package.json` 宣告;預設啟動點經 w-playwright(`setBrowserTypeForTest` 替身,不啟動瀏覽器)、通道與執行檔轉傳、注入、缺檔 `E_BROWSER_MISSING` |
-| R17 | `unit-dateTime.test.mjs` | 結果資料夾時間段與 `meta.time`(多時區、邊界、單一時刻)、清單工具之預設查得日 |
+| R17 | `unit-dateTime.test.mjs` | 結果資料夾時間段與 `meta.time`(多時區、邊界、單一時刻、時間無法表示之拒絕)、清單工具之預設查得日 |
 | R14 | `unit-binManifest.test.mjs`、`api-ensureBins.test.mjs`、`unit-genBinManifest.test.mjs`、`unit-WScanStress.test.mjs` | 清單與打包(T1/T2)、取得(T3~T8)、主函數接線、更新工具、真 k6 經鏡像實跑 |
 | R15 | `unit-procStat.test.mjs`、`unit-report.test.mjs`、`unit-WScanStress.test.mjs` | 依埠找行程:替身(netstat 有列、狀態錯置、反列 LISTENING、漏列、查詢失敗、多 PID、埠號不合法)＋真實監聽＋真實失敗;`{error}` 之報告;呼叫鏈(日誌、sys.json、報告) |
 
@@ -224,3 +224,7 @@
   ④多個行程監聽同一埠:原取 `netstat` 輸出中第一個符合列,現取 PID 最小者.
   ⑤本機 OS(netstat 漏列新起之監聽)上,修前 `procPorts` 之資源欄全為 `-`(誤判無人監聽),修後可取得;代價為每埠每次查詢約 1 秒(施壓前、後各一次).
   ④新增 `WScanStress.ensureBins`、`src/ensureBins.mjs`、環境變數 `W_BIN_CACHE`/`W_BIN_MIRROR`/`W_BIN_OFFLINE`、相依 `wsemi`、`toolg/genBinManifest.mjs`;`npm test` 不再下載 k6(實跑所需之 k6 見 R09 ⑤).
+- 第 4 次(2026-12-04,第 866 項,結果資料夾名之時間改 wsemi `date2str`;版本未動;詳 R17):
+  ①相依 `wsemi` 升 `^1.9.98`;`src/` 不再 `import dayjs`,`dist` 不再內嵌 dayjs.
+  ②系統時間無效或換算後之本機年份超出 0000～9999 時於取得 k6、取 session 之前拒絕(原照常執行並建怪名夾;無效時間則取得 session 後拋 `RangeError`).
+  ③偏移含秒之歷史地方平時(約 1972 年以前),夾名時間可能與原值差 1 分鐘(偏移取整分後換算,同 `date2str`;跨時、跨日、跨年時隨之進退位);現今時刻無差(419 時區、1972-02 至 2100 之對拍 0 差).

@@ -20,9 +20,11 @@
 
 ## 日期與時間(2026-12-04,改用 wsemi,規則 R17)
 
-- **不要用「現在」函數之字串再解析回時刻**(第一版即如此,15 案全綠仍有錯,由外審抓出):`nowms2str()` 之偏移經 dayjs 捨入至 15 分(歷史時區解析回來偏離),使用端改 dayjs 全域語系時輸出非 ASCII 數字、解析拋 `RangeError`,年份超出 0000～9999 時固定位置切字串會切壞.wsemi 的 `now*` 系不收指定時刻;要同一時刻之本機字串與 UTC 戳記,取一次 `Date`,本機字串用 `dayjs(d).locale('en').format(…)`(不含偏移欄位即不受捨入影響),UTC 用 `d.toISOString()`.
+- **不要用「現在」函數之字串再解析回時刻**(第一版即如此,15 案全綠仍有錯,由外審抓出;該版 `nowms2str()` 之偏移經 dayjs 捨入至 15 分,歷史時區解析回來偏離,使用端改 dayjs 全域語系時輸出非 ASCII 數字、解析拋 `RangeError`).要同一時刻之本機字串與 UTC 戳記,取一次 `Date`:本機字串用 wsemi `date2str(d)`(1.9.98 起;偏移含秒者取整分,年份超出 0000～9999 或無效回 `''`——**須判空字串**,直接 `slice` 會組出空的夾名),UTC 用 `d.toISOString()`.
+- **Git Bash 之 `TZ=<時區> node …` 前綴不會傳進 Windows 版 node**(實測 `process.env.TZ` 為 `null`,時區照主機),以此方式做多時區驗證會空轉而照樣通過.改於腳本內設 `process.env.TZ`,或以 `spawn`／`execFile` 之 `env` 傳入(本套件測試即後者),並一律先斷言 `getTimezoneOffset()` 已生效.
+- **升 wsemi 可能讓既有假時鐘失效**(第 866 項,升 1.9.98 後未改碼即紅 4 案):`now*2str` 系改以 `Date.now()` 取「現在」,只換 `new Date()` 建構子之假時鐘對其無作用.固定「現在」之測試工具兩者皆換;升依賴後先於未改碼狀態跑一次全套,分得出紅是升版所致還是自己所改.
 - **全域語系之探測**:`dayjs.extend(preParsePostFormat)` 加 `dayjs.locale('ar')` 後數字變阿拉伯文數字(只設語系、不掛外掛時不變);`.locale('en')` 之實例不受影響.測試先斷言語系確已生效(同一 dayjs 之年份非 ASCII),否則假綠.
-- **固定「現在」且指定時區之測試**:子行程以 `env.TZ` 指定時區,於載入被測模組前把 `globalThis.Date` 換成只改「無參數建構」之子類別(`test/tools/dateChild.mjs`);有參數之建構與 `Date.now()` 不動,期間量測與計時器照常.子行程回報 `getTimezoneOffset()`,父行程先斷言時區已生效.要抓「呼叫兩次現在」,讓假時鐘每次呼叫前進 1 小時.
+- **固定「現在」且指定時區之測試**:子行程以 `env.TZ` 指定時區,於載入被測模組前把 `globalThis.Date` 換成只改「無參數建構」與 `Date.now()` 之子類別(`test/tools/dateChild.mjs`);有參數之建構不動,計時器(libuv)照常,以 `Date.now()` 量之期間會是假值(本工具之案不讀).子行程回報 `getTimezoneOffset()`,父行程先斷言時區已生效.要抓「呼叫兩次現在」,讓假時鐘每次呼叫前進 1 小時.
 - **不需真 k6 即可走完主函數 smoke**:`k6Path: process.execPath`,子行程之工作目錄放 `version`(印版本)與 `run`(`process.exit(0)`)兩個無副檔名腳本;彙總不存在視為安全閘觸發,仍會產出結果資料夾、`meta.json` 與報告.
 - **在 `npm pack` 解開之目錄跑全套**:包內沒有 `.gitignore`/`.npmignore`,`unit-binManifest` 之 npm 包案會把誘餌檔算進包而紅;沒有 `bin-cache/` 則實跑 12 案略過(以環境變數 `W_BIN_CACHE` 經 `quiet-run` 指向原快取未生效,原因未查).把兩個忽略檔與 `bin-cache/` 複製進去後 182 全過(2026-12-04).
 

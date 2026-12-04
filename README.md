@@ -169,7 +169,7 @@ test()
 
 - 安全閘：連線失敗比例超過 5%、內容檢核失敗比例超過 5%，或全部請求 95% 之回應時間超過 8 秒（恰等於上限不算超過；上限設為 `0` 即零容忍），即中止該級（20 秒後開始判斷）且不再加壓；該級無有效彙總（k6 未完整結束）亦視為觸發；單一請求逾 60 秒未回應視為失敗。各分組 95% 之回應時間超過 2 秒者於報告標示，不中止。
 - 回傳 `{ fdRun, report, levels, pending }`：`levels` 為各級之 `{ vus, code, gate }`，`pending` 為未能釋放之 session。
-- 結果資料夾名 `<時間>_<標籤>`（同名已存在者再加 `_2` 等序號）之 `<時間>` 為本機時間 `YYYY-MM-DD_HHmm`；`meta.json` 之 `time` 預設為同一時刻之 UTC（ISO 8601，如 `2026-10-18T11:11:00.000Z`）。
+- 結果資料夾名 `<時間>_<標籤>`（同名已存在者再加 `_2` 等序號）之 `<時間>` 為本機時間 `YYYY-MM-DD_HHmm`（經 wsemi 之 `date2str` 取得；偏移含秒之歷史地方平時，偏移取最接近之整分後換算，時間可能與主機時鐘差 1 分鐘）；`meta.json` 之 `time` 預設為同一時刻之 UTC（ISO 8601，如 `2026-10-18T11:11:00.000Z`）。系統時間無效、或換算後之本機年份超出 0000～9999（系統時鐘異常）時，於取得 k6、取 session、建立結果資料夾之前拒絕。
 - 參數與固定之情境於下載 k6、取 session 之前即檢查，格式有誤直接拋錯並指出欄位（含 `ramp`／`dur` 之時間格式、`procPorts` 之埠號、情境中 `check` 等欄位之型別），不會等到施壓開始才失敗。
 
 #### session 與遮蔽
@@ -221,6 +221,7 @@ catch (err) {
 - 依埠找監聽之行程（`procPorts`）改經 wsemi 1.9.32 之 `execProcessPortPidsSync`（相依 `wsemi` 升至 `^1.9.32`）：原只認 `netstat -ano` 中狀態為 `LISTENING` 之列，在本機 OS（Windows 11 26300 ＋ KB5127936）上 TCP 狀態值錯置、新起之監聽不被 netstat 列出，會把存活之服務判為無人監聽（資源欄全為 `-`）；現不依狀態欄，netstat 查無或失敗時以 `Get-NetTCPConnection` 確認。
 - `src/procStat.mjs`（內部模組，不經主函數匯出）介面改變：`pidOfPort(port)` 由回傳 PID 字串（找不到與查詢失敗皆為 `''`）改為回傳 PID 數字陣列（由小到大，`[]` 為已確認無人監聽），查詢失敗與埠號不合法改為拋錯；`snapProcs` 於查詢失敗者記為 `{ error }`（`sys.json` 之 `procBefore`、`procAfter` 新增此形，舊形 `{pid,memMb,cpuSec}`、`null` 不變；`pid` 仍為字串），新增 `listSnapErrors`。直接 import `w-scan-stress/src/procStat.mjs` 之使用方須改。
 - `src/capture.mjs` 改經自有套件 `w-playwright` 啟動瀏覽器（移除相依 `playwright`，新增 `w-playwright ^1.0.1`；本套件不再帶入 `playwright`，改經 `w-playwright` 帶入 `playwright-core` 精確版 1.64.1）：①預設啟動之命令列一律含守門參數（見〈擷取〉）；②啟動失敗之 reject 由 Playwright 原錯誤改為 `w-playwright` 之固定詞彙錯誤（帶 `code`，如 `E_BROWSER_MISSING`、`E_ENV`、`E_LAUNCH`；不再有 `Executable doesn't exist … npx playwright install` 之訊息）；③`PWDEBUG`（inspector 值）與 `SELENIUM_REMOTE_URL` 有值即拒絕（`E_ENV`）；④`launchBrowser` 之注入者須注入 `wpw.launchChromium`。受影響之下游：以錯誤訊息字串判斷「缺瀏覽器」者（改判 `err.code`），以及依賴本套件帶入 `playwright`（自行 `import 'playwright'`）者（須自行宣告）。
+- 結果資料夾名之時間改經 wsemi 之 `date2str` 取得（相依 `wsemi` 升至 `^1.9.98`；`src/` 與 `dist` 不再引用或內嵌 `dayjs`）。現今時刻（偏移皆為整分）之夾名與原本相同；不同者：①系統時間無效、或換算後之本機年份超出 0000～9999 時改為於取得 k6 與 session 之前拒絕（原建立 `00-1-12-31_2359_…`、`10000-01-01_0000_…` 等夾名照常執行；時間無效則取得 k6 與 session 後才以 `RangeError` 失敗，並留下 `Invalid Date_<標籤>` 夾）；②偏移含秒之歷史地方平時（約 1972 年以前），偏移取最接近之整分後換算，夾名時間可能與原本差 1 分鐘（跨時、跨日、跨年時年月日時隨之進退位；年份界線依換算後之年份判定）。
 
 #### 擷取（`src/capture.mjs`）
 以瀏覽器依注入之步驟操作網頁，記錄網頁送往各服務之請求，作為組成情境之依據；網頁改版後重新擷取並與上次比對。登入狀態由 `prepare` 或步驟注入，請求本體由 `decode` 解讀，瀏覽器亦可由 `launchBrowser` 注入（注入者須經 `w-playwright` 之 `launchChromium` 啟動，例如 `launchBrowser: () => wpw.launchChromium({ headless: true })`，否則瀏覽器不含下述守門參數）。
