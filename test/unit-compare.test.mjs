@@ -110,4 +110,10 @@ describe('compare: buildCompare', function () {
         assert.ok(t.startsWith('前: '))
     })
 
+    it('opt 為 null 或非一般物件: 視為未給', function () {
+        //規則: opt 可省略, 非預期者視為未給(dspec〈輸入參數之檢測機制〉K3、V4)
+        assert.equal(buildCompare(fpA, fpA, null), buildCompare(fpA, fpA))
+        assert.equal(buildCompare(fpA, fpA, 'x'), buildCompare(fpA, fpA))
+    })
+
 })

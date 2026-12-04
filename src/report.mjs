@@ -2,6 +2,8 @@
 // 分組、計時與行程皆取自結果本身, 顯示名稱取 meta.json 之 labels(使用方注入); 給 k6.log 會統計失敗請求(Request Failed)之型態與逐秒分佈
 import fs from 'node:fs'
 import path from 'node:path'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
+import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 import { GATE_METRICS } from './config.mjs'
 import { listSnapErrors } from './procStat.mjs'
 
@@ -20,24 +22,9 @@ const g = (m, k, s) => (m[k] && m[k].values) ? m[k].values[s] : null
  * @returns {Object|null} 回傳{fd,data,m,sys,fpLog}，無summary.json或其內容損毀(如k6被中斷而寫入不完整)則回傳null；sys.json損毀視為無資源記錄
  */
 export function loadLevel(fd) {
-    const fpS = path.join(fd, 'summary.json')
-    if (!fs.existsSync(fpS)) return null
-    let data = null
-    try {
-        data = JSON.parse(fs.readFileSync(fpS, 'utf8'))
-    }
-    catch {
-        return null
-    }
+    const data = fsReadJson(path.join(fd, 'summary.json')).success //讀不到或無法解析者無 success
     if (!data || typeof data !== 'object') return null
-    const fpSys = path.join(fd, 'sys.json')
-    let sys = null
-    try {
-        sys = fs.existsSync(fpSys) ? JSON.parse(fs.readFileSync(fpSys, 'utf8')) : null
-    }
-    catch {
-        sys = null
-    }
+    const sys = fsReadJson(path.join(fd, 'sys.json')).success ?? null
     const fpLog = path.join(fd, 'k6.log')
     return { fd, data, m: data.metrics || {}, sys, fpLog: fs.existsSync(fpLog) ? fpLog : '' }
 }
@@ -162,18 +149,19 @@ const sysCpuTxt = (sys) => {
  * 產製文字報告
  *
  * @param {String} fpIn 輸入結果資料夾(含smoke或vusNNN子資料夾，即WScanStress之fdRun)或單一summary.json之路徑字串
- * @param {Object} [opt={}] 輸入設定物件
+ * @param {Object} [opt={}] 輸入設定物件，undefined、null或非一般物件視為未給
  * @param {String} [opt.fpLog=''] 輸入fpIn為單一summary.json時之k6.log路徑字串
  * @param {Object} [opt.labels] 輸入顯示名稱物件，預設取meta.json之labels
  * @returns {String} 回傳報告文字
  */
 export function buildReport(fpIn, opt = {}) {
+    const rd = getOptReader('w-scan-stress buildReport', opt)
     const out = []
     const p = (s = '') => out.push(s)
     const isFile = fs.statSync(fpIn).isFile()
     const fpMeta = isFile ? '' : path.join(fpIn, 'meta.json')
     const meta = fpMeta && fs.existsSync(fpMeta) ? JSON.parse(fs.readFileSync(fpMeta, 'utf8')) : {}
-    const labels = opt.labels || meta.labels || {}
+    const labels = rd.read('labels') || meta.labels || {}
     const lb = (k) => labels[k] ? `${k}(${labels[k]})` : k
     const procs = Object.keys(meta.procPorts || {})
     const order = meta.scenario && meta.scenario.names ? meta.scenario.names : []
@@ -250,7 +238,7 @@ export function buildReport(fpIn, opt = {}) {
         const data = JSON.parse(fs.readFileSync(fpIn, 'utf8'))
         p('檔案: ' + fpIn)
         p()
-        detail({ data, m: data.metrics || {}, sys: null, fpLog: opt.fpLog || '' }, '結果')
+        detail({ data, m: data.metrics || {}, sys: null, fpLog: rd.read('fpLog') || '' }, '結果')
         return out.join('\n')
     }
 

@@ -23,6 +23,7 @@ import wss from '../src/WScanStress.mjs'
 import startDemoServer from './tools/demoServer.mjs'
 import findK6, { findVerifiedK6 } from './tools/findK6.mjs'
 import { hashFile, withEnv } from './tools/binFixtures.mjs'
+import { captureConsole } from './tools/spawnTap.mjs'
 
 
 let fd = path.resolve('./test/_tmp/WScanStress')
@@ -443,9 +444,9 @@ describe('WScanStress: 實跑', function () {
         assert.equal(demo.tokens.size, 0)
     })
 
-    it('k6.log 含 session 之值(失敗請求之網址): 已遮蔽為 <鍵>, 報告與 meta 亦不含', async function () {
+    it('k6.log 含 session 之值(失敗請求之網址): 已遮蔽為 <鍵>, 主控台、報告與 meta 亦不含', async function () {
         let tokens = []
-        let r = await wss(fdOut, {
+        let { r, out, err } = await captureConsole(() => wss(fdOut, {
             getSessions: async (n) => {
                 let ss = await getSessions(n)
                 tokens = ss.map((s) => s.token)
@@ -457,8 +458,10 @@ describe('WScanStress: 實跑', function () {
             mode: 'smoke',
             label: 'mask',
             k6Path,
-            quiet: true,
-        })
+        }))
+        //規則: 真 k6 之輸出印到主控台前遮蔽(此處失敗請求之網址印於 stderr)
+        assert.ok(err.includes('token=<token>'), out + err)
+        for (let tk of tokens) assert.ok(!(out + err).includes(tk), '主控台含 session 之值')
         let log = fs.readFileSync(path.join(r.fdRun, 'smoke', 'k6.log'), 'utf8')
         //規則: k6.log 內之 session 之值改為 <鍵>(此處 token= 之後為 <token>, 證明原日誌確有該值且已被遮蔽)
         assert.ok(log.includes('token=<token>'), log)

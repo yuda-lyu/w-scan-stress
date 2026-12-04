@@ -149,6 +149,24 @@ describe('scenario: validateScenario', function () {
         one({ method: 'POST', headers: { a: '{{b}}' }, body: { text: 'x' } })
     })
 
+    it('Map 等非物件者拒收(序列化後成 {} 而靜默遺失), class 實例仍收', function () {
+        let one = (o) => validateScenario({ phases: [{ kind: 'requests', steps: [[req(o)]] }] })
+        //規則: headers、body、check 為物件
+        assert.throws(() => one({ headers: new Map([['a', 'b']]) }), /headers 須為物件/)
+        assert.throws(() => one({ body: new Map() }), /body 須為物件/)
+        assert.throws(() => one({ check: new Set() }), /check 須為物件/)
+        //規則: bodies、bodiesPerVu 為物件
+        assert.throws(() => validateScenario({ bodies: new Map(), phases: [{ kind: 'sleep', sec: 1 }] }), /bodies 須為物件/)
+        assert.throws(() => validateScenario({ bodiesPerVu: new Map(), phases: [{ kind: 'sleep', sec: 1 }] }), /bodiesPerVu 須為物件/)
+        assert.throws(() => validateScenario(new Map([['phases', []]])), /情境須為物件/)
+        class H {
+            constructor() {
+                this.Authorization = 'Bearer {{token}}'
+            }
+        }
+        one({ headers: new H() })
+    })
+
     it('請求之 check 型別不合: 拋錯(k6 以 includes、every 等使用之)', function () {
         let one = (check) => validateScenario({ phases: [{ kind: 'requests', steps: [[req({ check })]] }] })
         //規則: check 為物件
@@ -289,9 +307,31 @@ describe('scenario: maskDeep、maskFile、releaseAll', function () {
         assert.deepEqual(Object.keys(j), ['scenario', 'n', 'k <token>'])
         //規則: 不改動來源物件
         assert.equal(src.scenario.name, 'x ab"cd\\ef-1234 y')
-        //規則: 對已序列化之文字直接替換則會漏掉已跳脫之值(此為改為先遮蔽再序列化之原因)
+        //規則: 已序列化之文字內之跳脫形亦遮蔽
         let t = maskSecrets(JSON.stringify(src), secrets)
-        assert.ok(t.includes(JSON.stringify('ab"cd\\ef-1234').slice(1, -1)))
+        assert.ok(!t.includes(JSON.stringify('ab"cd\\ef-1234').slice(1, -1)), t)
+    })
+
+    it('maskSecrets: JSON 一層與兩層跳脫形(k6 之失敗請求日誌)亦遮蔽為 <鍵>', function () {
+        let odd = 'pw"q\\z-unit-987654'
+        let secrets = collectSecrets([{ odd }])
+        let esc = (s) => JSON.stringify(s).slice(1, -1)
+        //規則: 日誌中 session 之值(含引號、反斜線者之跳脫形)遮蔽為 <鍵>
+        assert.equal(maskSecrets(`a ${esc(odd)} b`, secrets), 'a <odd> b')
+        assert.equal(maskSecrets(`error="Get \\"http://x?o=${esc(esc(odd))}\\": refused"`, secrets), 'error="Get \\"http://x?o=<odd>\\": refused"')
+    })
+
+    it('maskSecrets: 只遮 session 之值, 不依樣式另遮其他文字', function () {
+        //規則: 遮蔽對象為 session 之值(README〈session 與遮蔽〉); 非 session 值之 token= 等照原樣
+        let secrets = collectSecrets([{ token: 'abcdefgh12345678' }])
+        let s = 'url=http://u:pw@127.0.0.1/x?token=static-value-123 password=demo'
+        assert.equal(maskSecrets(s, secrets), s)
+    })
+
+    it('maskSecrets: 超過 20000 字元之文字完整保留(不截斷), 其內之值遮蔽', function () {
+        let secrets = collectSecrets([{ token: 'abcdefgh12345678' }])
+        let long = `${'x'.repeat(30000)} abcdefgh12345678 ${'y'.repeat(30000)}`
+        assert.equal(maskSecrets(long, secrets), `${'x'.repeat(30000)} <token> ${'y'.repeat(30000)}`)
     })
 
     it('maskFile: 原地遮蔽, 無須遮蔽或檔案不存在者不改寫', function () {
@@ -332,6 +372,18 @@ describe('scenario: maskDeep、maskFile、releaseAll', function () {
         assert.equal(logs.length, 2)
         assert.ok(logs[0].includes('logout failed for <token>'), logs[0])
         assert.ok(logs[1].includes('boom <token>') && !logs[1].includes('stack'), logs[1])
+    })
+
+    it('releaseAll: 含換行之 session 值於錯誤訊息中整段遮蔽(先遮蔽再取首列)', async function () {
+        let key = '-----BEGIN-UNIT-KEY-----\nMIIBsecretbody1234567890\n-----END-----'
+        let sessions = [{ key }]
+        let logs = []
+        //規則: 訊息中 session 之值已遮蔽(多列之值不得因取首列而露出其首列)
+        await releaseAll(async () => {
+            throw new Error(`bad ${key} tail`)
+        }, sessions, collectSecrets(sessions), (m) => logs.push(m))
+        assert.ok(!logs[0].includes('BEGIN-UNIT-KEY'), logs[0])
+        assert.ok(logs[0].includes('bad <key>'), logs[0])
     })
 
 })

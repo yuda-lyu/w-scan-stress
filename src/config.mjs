@@ -1,5 +1,12 @@
 // 全域設定:預設參數與安全閘
 // 壓測工具 k6 之取得(下載、校驗、快取)不在此:見 src/ensureBins.mjs 與 bin/manifest.json。
+import getOptReader from 'wsemi/src/getOptReader.mjs'
+import isobj from 'wsemi/src/isobj.mjs'
+import isenum from 'wsemi/src/isenum.mjs'
+import iseint from 'wsemi/src/iseint.mjs'
+import cdbl from 'wsemi/src/cdbl.mjs'
+import cint from 'wsemi/src/cint.mjs'
+import chkPath from 'wsemi/src/chkPath.mjs'
 
 
 /**
@@ -60,60 +67,87 @@ export const GATE = {
 // 不接受 1w、3x)。裸數字 k6 視為毫秒, 易誤把秒當毫秒, 故本套件要求帶單位; 整數部分限 9 位以內(超大值 k6 於初始化失敗)
 const DURATION_RE = /^(?:(?:\d{1,9}(?:\.\d+)?|\.\d+)(?:ns|us|µs|ms|s|m|h|d))+$/
 
-// 轉為數字: 空字串(含空白)視為無效(NaN), 不當成 0
-const toNum = (v) => (typeof v === 'string' && v.trim() === '') ? NaN : Number(v)
+// 結果資料夾名之時間段樣本: label 以「<時間>_<label>」成為一個資料夾名, 以此樣本併上 label 檢查組成之名
+const LABEL_PREFIX = '2000-01-01_0000_'
 
-// 結果資料夾標籤不可含之字元: Windows 檔名禁用字元、路徑分隔與控制字元
-// eslint-disable-next-line no-control-regex
-const LABEL_BAD_RE = /[\\/:*?"<>|\u0000-\u001f]/
+
+/**
+ * 讀取決定施壓內容、寫入目標或執行方式之opt鍵(只讀opt之自有屬性，每鍵只讀一次)；讀取拋錯即拋錯，不改用預設
+ *
+ * @param {Function} rd 輸入opt之讀取函數(wsemi之getOptReader之回傳)
+ * @param {String} key 輸入鍵名字串
+ * @returns {*} 回傳該鍵之值，未給為undefined或null
+ */
+export function readKey(rd, key) {
+    if (rd.status(key) === 'unreadable') throw new Error(`opt.${key} 讀取失敗`)
+    return rd.read(key)
+}
 
 
 /**
  * 檢核並整理opt之數值類參數(於下載k6、取session之前呼叫)，有誤即拋錯並指出欄位
  *
+ * levels、gap、batchPerHost、gate之門檻與procPorts之值收數字與十進位數字字串並轉為數字(布林、'0x10'等不收)；gap超過計時器上限(秒×1000>2147483647)者視為未給而取預設
+ *
  * @param {Object} opt 輸入WScanStress之設定物件
+ * @param {Function} [rd] 輸入opt之讀取函數(wsemi之getOptReader之回傳)，供呼叫端與本函數共用同一次讀取，預設以opt建立
  * @returns {Object} 回傳{mode,levels,ramp,dur,gap,batchPerHost,gate,label,procPorts}，gate為覆寫後之安全閘與門檻
  */
-export function normOpt(opt) {
-    const mode = opt.mode === 'smoke' ? 'smoke' : 'level'
+export function normOpt(opt, rd = getOptReader('w-scan-stress', opt)) {
+    const mode = readKey(rd, 'mode') === 'smoke' ? 'smoke' : 'level'
 
     let levels = [1]
     if (mode !== 'smoke') {
-        const lv = opt.levels === undefined || opt.levels === null ? DEFAULTS.levels : opt.levels
-        if (!Array.isArray(lv) || lv.length === 0 || Array.from(lv).some((v) => !Number.isInteger(toNum(v)) || toNum(v) < 1)) throw new Error(`opt.levels 須為正整數之非空陣列:${JSON.stringify(opt.levels)}`)
-        levels = Array.from(lv, toNum)
-        if (new Set(levels).size !== levels.length) throw new Error(`opt.levels 不得重複(各級以人數命名輸出資料夾, 重複者會互相覆寫):${JSON.stringify(opt.levels)}`)
+        const lvIn = readKey(rd, 'levels')
+        const lv = lvIn === undefined || lvIn === null ? DEFAULTS.levels : lvIn
+        //Array.from 將稀疏陣列之空位轉為 undefined 而被拒; 各元素只讀一次, 檢核之值即使用之值
+        const arr = Array.isArray(lv) ? Array.from(lv) : []
+        if (arr.length === 0 || !arr.every((v) => iseint(v, { min: 1 }))) throw new Error(`opt.levels 須為正整數之非空陣列:${JSON.stringify(lvIn)}`)
+        levels = arr.map((v) => cint(v))
+        if (new Set(levels).size !== levels.length) throw new Error(`opt.levels 不得重複(各級以人數命名輸出資料夾, 重複者會互相覆寫):${JSON.stringify(lvIn)}`)
     }
 
-    const ramp = opt.ramp ?? DEFAULTS.ramp
-    if (!DURATION_RE.test(ramp)) throw new Error(`opt.ramp 須為 k6 之時間格式(如 30s、3m、1m30s):${ramp}`)
-    const dur = opt.dur ?? DEFAULTS.dur
-    if (!DURATION_RE.test(dur)) throw new Error(`opt.dur 須為 k6 之時間格式(如 30s、3m、1m30s):${dur}`)
+    const ramp = readKey(rd, 'ramp') ?? DEFAULTS.ramp
+    if (typeof ramp !== 'string' || !DURATION_RE.test(ramp)) throw new Error(`opt.ramp 須為 k6 之時間格式(如 30s、3m、1m30s):${ramp}`)
+    const dur = readKey(rd, 'dur') ?? DEFAULTS.dur
+    if (typeof dur !== 'string' || !DURATION_RE.test(dur)) throw new Error(`opt.dur 須為 k6 之時間格式(如 30s、3m、1m30s):${dur}`)
 
-    const gap = toNum(opt.gap ?? DEFAULTS.gap)
-    if (!Number.isFinite(gap) || gap < 0) throw new Error(`opt.gap 須為非負數:${opt.gap}`)
+    const gapIn = readKey(rd, 'gap') ?? DEFAULTS.gap
+    if (!isenum(gapIn, { min: 0 })) throw new Error(`opt.gap 須為非負數:${gapIn}`)
+    let gap = cdbl(gapIn)
+    if (!isenum(gap * 1000, { use: 'timer' })) {
+        //超過計時器上限者視為未給(交給計時器會變成極短之等待)
+        rd.warn('gap', 'seconds within the timer limit (gap * 1000 <= 2147483647)', `${DEFAULTS.gap}`)
+        gap = DEFAULTS.gap
+    }
 
-    const batchPerHost = toNum(opt.batchPerHost ?? DEFAULTS.batchPerHost)
-    if (!Number.isInteger(batchPerHost) || batchPerHost < 1) throw new Error(`opt.batchPerHost 須為正整數:${opt.batchPerHost}`)
+    const bphIn = readKey(rd, 'batchPerHost') ?? DEFAULTS.batchPerHost
+    if (!iseint(bphIn, { min: 1 })) throw new Error(`opt.batchPerHost 須為正整數:${bphIn}`)
+    const batchPerHost = cint(bphIn)
 
-    if (opt.gate !== undefined && opt.gate !== null && (typeof opt.gate !== 'object' || Array.isArray(opt.gate))) throw new Error('opt.gate 須為物件')
-    const gate = { ...GATE, ...(opt.gate || {}) }
+    const gateIn = readKey(rd, 'gate')
+    if (gateIn !== undefined && gateIn !== null && !isobj(gateIn)) throw new Error('opt.gate 須為物件')
+    const gate = { ...GATE, ...(gateIn || {}) }
     for (const k of ['failRate', 'appErrRate', 'p95Ms', 'nameP95Ms']) {
-        if (typeof gate[k] !== 'number' || !Number.isFinite(gate[k]) || gate[k] < 0) throw new Error(`opt.gate.${k} 須為非負數:${gate[k]}`)
+        if (!isenum(gate[k], { min: 0 })) throw new Error(`opt.gate.${k} 須為非負數:${gate[k]}`)
+        gate[k] = cdbl(gate[k])
     }
     if (typeof gate.timeout !== 'string' || !DURATION_RE.test(gate.timeout)) throw new Error(`opt.gate.timeout 須為 k6 之時間格式(如 60s):${gate.timeout}`)
 
-    const label = opt.label || (mode === 'smoke' ? 'smoke' : levels.join('-'))
-    if (typeof label !== 'string' || LABEL_BAD_RE.test(label)) throw new Error(`opt.label 須為字串且不得含路徑分隔或檔名禁用字元(\\ / : * ? " < > |):${label}`)
+    const labelIn = readKey(rd, 'label')
+    const label = labelIn === undefined || labelIn === null || labelIn === '' ? (mode === 'smoke' ? 'smoke' : levels.join('-')) : labelIn
+    if (typeof label !== 'string' || chkPath(`${LABEL_PREFIX}${label}`, 'opt.label', { segment: true }) !== '') throw new Error(`opt.label 須為字串且不得含路徑分隔或檔名禁用字元(\\ / : * ? " < > |)與控制字元, 尾端不得為點或空白:${label}`)
     if (label.length > 100) throw new Error(`opt.label 不得超過 100 字元(結果資料夾之路徑長度有上限):${label.length} 字元`)
 
-    if (opt.fpPending !== undefined && opt.fpPending !== null && typeof opt.fpPending !== 'string') throw new Error(`opt.fpPending 須為字串:${opt.fpPending}`)
+    const fpPending = readKey(rd, 'fpPending')
+    if (fpPending !== undefined && fpPending !== null && typeof fpPending !== 'string') throw new Error(`opt.fpPending 須為字串:${fpPending}`)
 
-    const procPorts = opt.procPorts || {}
-    if (typeof procPorts !== 'object' || Array.isArray(procPorts)) throw new Error('opt.procPorts 須為物件(行程鍵名對埠號)')
-    for (const [k, v] of Object.entries(procPorts)) {
-        if (!Number.isInteger(v) || v < 1 || v > 65535) throw new Error(`opt.procPorts.${k} 須為 1~65535 之整數埠號:${v}`)
-    }
+    const procIn = readKey(rd, 'procPorts') ?? {}
+    if (!isobj(procIn)) throw new Error('opt.procPorts 須為物件(行程鍵名對埠號)')
+    const procPorts = Object.fromEntries(Object.entries(procIn).map(([k, v]) => {
+        if (!iseint(v, { use: 'port' })) throw new Error(`opt.procPorts.${k} 須為 1~65535 之整數埠號:${v}`)
+        return [k, cint(v)]
+    }))
 
     return { mode, levels, ramp, dur, gap, batchPerHost, gate, label, procPorts }
 }

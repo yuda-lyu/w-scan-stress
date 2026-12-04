@@ -1,10 +1,10 @@
 {
   "name": "w-scan-stress",
-  "version": "1.0.58",
+  "version": "1.0.59",
   "main": "dist/w-scan-stress.umd.js",
   "dependencies": {
     "w-playwright": "^1.0.9",
-    "wsemi": "^1.9.98"
+    "wsemi": "^1.9.102"
   },
   "devDependencies": {
     "w-package-tools": "^1.1.34"

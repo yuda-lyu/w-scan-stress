@@ -20,7 +20,7 @@
 | 文字報告、對照 | `src/report.mjs`、`src/compare.mjs` | — |
 | 瀏覽器擷取 | `src/capture.mjs`(經 `w-scan-stress/src/capture.mjs` 引用,不在 `dist` 內) | — |
 
-- 已知限制:①僅 Windows(k6 之 Windows 版、依埠找行程經 wsemi `execProcessPortPidsSync`〔`netstat`＋`Get-NetTCPConnection`,見 R15〕、`tasklist`、`tar.exe`).②主函數捕捉不到 Ctrl+C/行程被終止:此時 `finally` 不執行,session 未釋放且結果資料夾內 `.manifest.json`(含 session 之值)留存,須使用方自行處理(README〈Notes〉).③`capture.mjs` 經 `w-playwright`(自有套件,帶入 `playwright-core` 精確版 1.64.1;見 R16)啟動 Chromium 系瀏覽器並需其瀏覽器,`dist`(`main`)不含之.④k6 取得走清單之版本標籤資產網址(不查 GitHub API),主幹模式連網時每次呼叫先取一次 `raw.githubusercontent.com` 之主幹清單(2026-10-29 起,見 R14).
+- 已知限制:①僅 Windows(k6 之 Windows 版、依埠找行程經 wsemi `execProcessPortPidsSync`〔`netstat`＋`Get-NetTCPConnection`,見 R15〕、行程清單經 wsemi `execProcessListSync`〔PowerShell〕、`tar.exe`).②主函數捕捉不到 Ctrl+C/行程被終止:此時 `finally` 不執行,session 未釋放且結果資料夾內 `.manifest.json`(含 session 之值)留存,須使用方自行處理(README〈Notes〉).③`capture.mjs` 經 `w-playwright`(自有套件,帶入 `playwright-core` 精確版 1.64.1;見 R16)啟動 Chromium 系瀏覽器並需其瀏覽器,`dist`(`main`)不含之.④k6 取得走清單之版本標籤資產網址(不查 GitHub API),主幹模式連網時每次呼叫先取一次 `raw.githubusercontent.com` 之主幹清單(2026-10-29 起,見 R14).
 
 ## 1. 規則(程式碼須長成什麼樣)
 
@@ -40,23 +40,25 @@
 
 ### R03 參數檢核:先檢核再取資源,錯誤訊息指出欄位
 
-- 內容:`WScanStress` 於取得 k6(`ensureBins`)、取 session、建立結果資料夾之前,先檢核全部 `opt`(取得 k6 失敗,如 `E_OFFLINE_MISSING`,亦在取 session 之前):須給情境;固定之情境檢格式;`levels` 為正整數之非空陣列且不得重複(各級以人數命名輸出夾);`ramp`/`dur`/`gate.timeout` 為 k6 時間格式(須帶單位;空字串不當未給,故用 `??` 而非 `||`);`gap` 為非負數;`batchPerHost` 為正整數(空字串、`0` 不當未給);`gate` 之門檻為非負數;`procPorts` 之值為 1~65535 整數;`getSessions`/`releaseSessions`/`buildScenario` 給了則須為函數;`label` 不含路徑分隔與 Windows 檔名禁用字元且 ≤ 100 字元;`fpPending` 給了則須為字串;指定之 `k6Path` 存在且可執行 `version`.訊息為繁體中文並含欄位名(`opt.xxx`).
-- 盤點:`grep -n "throw new Error" src/WScanStress.mjs`;`grep -ohE "opt\.[A-Za-z0-9_]+" src/WScanStress.mjs | sort -u`(每個 `opt.*` 鍵須有檢核或預設值,見下表).
-- 站點全集(opt 鍵 → 檢核/預設):`buildScenario`/`scenario`(須擇一;scenario 先 validate)、`getSessions`(函數;預設 `[{}]`)、`releaseSessions`(函數)、`fpPending`(字串;預設結果資料夾內)、`mode`('smoke' 或預設 'level',其他值視為 level,刻意)、`levels`、`ramp`、`dur`、`gap`、`batchPerHost`、`gate`(物件覆寫 `GATE`;各值檢核)、`label`、`k6Path`、`offline`(`=== true` 才傳 `ensureBins`)、`procPorts`、`labels`(物件)、`meta`(物件或函數)、`quiet`(`=== true`).2026-10-29 起無 `fdTools`(見 §3 第 2 次).
-- 對應:`test/unit-WScanStress.test.mjs` 之〈參數檢查〉.
+- 內容:`WScanStress` 於取得 k6(`ensureBins`)、取 session、建立結果資料夾之前,先檢核全部 `opt`(取得 k6 失敗,如 `E_OFFLINE_MISSING`,亦在取 session 之前):須給情境;固定之情境檢格式;`levels` 為正整數之非空陣列且不得重複(各級以人數命名輸出夾);`ramp`/`dur`/`gate.timeout` 為 k6 時間格式之原始字串(須帶單位;空字串不當未給,故用 `??` 而非 `||`);`gap` 為非負數(`gap×1000` 超過計時器上限 2147483647 者視為未給取預設 30,dspec K3);`batchPerHost` 為正整數(空字串、`0` 不當未給);`gate` 之門檻為非負數;`procPorts` 之值為 1~65535 整數;`getSessions`/`releaseSessions`/`buildScenario` 給了則須為函數;`label` 併成 `<時間>_<label>` 後須為合法之單一資料夾名(wsemi `chkPath` segment)且 ≤ 100 字元;`fpPending` 給了則須為字串;`k6Path` 給了須為字串、存在、非 `.cmd`/`.bat` 且可執行 `version`;`offline` 給了須為布林.訊息為繁體中文並含欄位名(`opt.xxx`).
+- **opt 之讀法**(2026-12-04,第 896 項):經 wsemi `getOptReader`(只讀自有屬性、每鍵一次、`undefined`/`null` 視為未給);`opt` 非一般物件或不可讀即拒(`opt 須為一般物件`);決定施壓內容、寫入目標與執行方式之鍵經 `config.mjs` 之 `readKey`,讀取拋錯即拒;`quiet`/`labels`/`meta` 非預期視為未給(`opt.debug` 時警告).數值類以 wsemi `iseint`/`isenum` 判定(布林、`'0x10'` 不收)後以 `cint`/`cdbl` 轉值使用.`buildScenario`/`getSessions`/`meta` 以 `opt` 為 `this` 呼叫(行為不變).
+- 盤點:`grep -n "throw new Error" src/WScanStress.mjs src/config.mjs`;`grep -nE "opt\.[A-Za-z]" src/*.mjs`(程式碼行應無直讀 opt 鍵,只剩 `procStat.mjs` 之測試注入與 jsdoc/註解/訊息字串);`grep -ohE "(key|readKey\(rd, |rd(\.read)?)\(?'[A-Za-z]+'" src/WScanStress.mjs src/config.mjs`.
+- 站點全集(opt 鍵 → 檢核/預設):`buildScenario`/`scenario`(須擇一;scenario 先 validate)、`getSessions`(函數;預設 `[{}]`)、`releaseSessions`(函數)、`fpPending`(字串;預設結果資料夾內)、`mode`('smoke' 或預設 'level',其他值視為 level,刻意)、`levels`、`ramp`、`dur`、`gap`、`batchPerHost`、`gate`(物件覆寫 `GATE`;各值檢核)、`label`、`k6Path`(字串)、`offline`(布林)、`procPorts`、`labels`(物件,否則 `{}`)、`meta`(物件或函數,否則 `{}`)、`quiet`(布林,否則 `false`)、`debug`/`funLog`(警告出口).`capture`:`url`(字串或 URL,必填)、`maskUrl`(函數;非函數或讀取拋錯即拒)、其餘維持既有寫法.`buildReport`/`buildCompare`/`diffCapture`:非一般物件視為未給.`ensureBins`:非一般物件或不可讀 reject `E_ARG`,自有屬性轉傳(存取器以原 opt 為 this).2026-10-29 起無 `fdTools`(見 §3 第 2 次).
+- 已知範圍外:`fdOut`(位置參數)未檢(`''` 即目前工作目錄);`procStat.mjs` 之 `opt`(測試注入)直讀.
+- 對應:`test/unit-WScanStress.test.mjs` 之〈參數檢查〉、`unit-WScanStressFake.test.mjs`、`unit-config`、`unit-capture`、`unit-compare`、`unit-report`、`api-ensureBins`.
 
 ### R04 session 之生命週期:取得即釋放,釋放失敗不遮蓋原錯誤、不遺失 session
 
-- 內容:①結果資料夾於取 session **之前**以非遞迴 `mkdir` 原子保留(同標籤加序號;並行呼叫不共用);`getSessions` 失敗(拋錯、空、元素非物件)時移除該空夾.`getSessions` 回傳後,其後任何失敗(情境產生/格式、meta、k6 執行)皆經 `finally` 呼叫 `releaseSessions`(`try` 之前只有 `collectSecrets` 純運算);報告產製在 `finally` 之後,不影響釋放.②`releaseSessions` **須回傳陣列**;拋錯或回傳非陣列(含 `undefined`、`false`、`0`、`''`)時,視為全部未能釋放(`pending` = 全部 session),記錄訊息(其中 session 之值已遮蔽),仍存檔,**不**遮蓋 try 區塊之原始錯誤.③`finally` 內各項(刪清單檔、釋放、存 pending、更新 meta)各自 `try/catch`,互不阻斷;存 pending 依序嘗試 `opt.fpPending`、結果資料夾內 `sessions_pending.json`.④`.manifest.json`(含 session 之值)於 `finally` 第一步即刪.⑤`meta.json` 以 `maskDeep` 先遮蔽再序列化(不可對序列化後之字串替換);`k6.log` 於每級 `runK6` 之 `finally`(成功與 reject 皆執行)以 `maskFile` 遮蔽;`report.txt` 由已遮蔽之 `k6.log` 衍生.⑥`fpPending` 之內容含 session 之值,README 提醒置於不入版控處;`.gitignore` 含 `sessions_pending*.json`、`.manifest.json` 為最後防線.⑦流程被強制終止(Ctrl+C)時 `finally` 不執行,為已知限制(見 §0).
+- 內容:①結果資料夾於取 session **之前**以非遞迴 `mkdir` 原子保留(同標籤加序號;並行呼叫不共用);`getSessions` 失敗(拋錯、空、元素非物件)時移除該空夾.`getSessions` 回傳後,其後任何失敗(情境產生/格式、meta、k6 執行)皆經 `finally` 呼叫 `releaseSessions`(`try` 之前只有 `collectSecrets` 純運算);報告產製在 `finally` 之後,不影響釋放.②`releaseSessions` **須回傳陣列**;拋錯或回傳非陣列(含 `undefined`、`false`、`0`、`''`)時,視為全部未能釋放(`pending` = 全部 session),記錄訊息(其中 session 之值已遮蔽),仍存檔,**不**遮蓋 try 區塊之原始錯誤.③`finally` 內各項(刪清單檔、釋放、存 pending、更新 meta)各自 `try/catch`,互不阻斷;存 pending 依序嘗試 `opt.fpPending`、結果資料夾內 `sessions_pending.json`,以 wsemi `fsWriteTextAtomic` 寫入(以寫入結果判成敗,不以錯誤訊息空否).④`.manifest.json`(含 session 之值)於 `finally` 第一步即刪.⑤遮蔽見 R18.遮蔽清單於 `try` 內取得(session 取值拋錯亦釋放).⑥`fpPending` 之內容含 session 之值,README 提醒置於不入版控處;`.gitignore` 含 `sessions_pending*.json`、`.manifest.json` 為最後防線.⑦流程被強制終止(Ctrl+C)時 `finally` 不執行,為已知限制(見 §0).
 - 盤點:`grep -n "releaseSessions\|\.manifest\|maskSecrets\|fpPending" src/WScanStress.mjs`;`git check-ignore -v sessions_pending.json .manifest.json`
 - 對應:`test/unit-WScanStress.test.mjs` 〈實跑〉之各案(釋放、遮蔽、pending、releaseSessions 拋錯).
 
 ### R05 子行程與同步指令:失敗要收尾、輸出要夠大
 
-- 內容:①每個 `spawn` 須掛 `error` 事件,spawn 失敗(ENOENT/EACCES/EPERM,Windows 對非執行檔為同步拋 `spawn UNKNOWN`)時關閉寫入串流並 reject 帶明確訊息,不得成為未捕捉例外;`k6.log` 之寫入串流 `error` 須**先於 spawn** 掛上,`end` 回呼帶出之錯誤亦 reject(不得誤 resolve).②呼叫端以 `try/finally` 停止取樣器(`startSampler` 之計時器不得留著).③`execSync`/`spawnSync` 取輸出者須明設 `maxBuffer`(施壓時 `netstat -ano` 可達數 MB,預設 1MB 會 ENOBUFS 而靜默得到空結果),stderr 不外洩至主控台.2026-10-30 起 `netstat` 不由本套件執行(R15,wsemi 的 `execProcessPortPidsSync` 自設 `maxBuffer` 64MB 並於逾量時視為失敗),本套件直接執行者只剩 `tasklist`.④`taskkill`/終止行程不在本套件範圍(k6 隨 stdio 結束,Ctrl+C 時同主控台一併中止).
-- 盤點:`grep -nE "\b(spawn|spawnSync|execSync)\(" src/*.mjs`
-- 站點全集與判準:`src/k6.mjs` 之 `runK6`(已套 ①)、`k6Version`(spawnSync,已檢 `error`/`status`);`src/procStat.mjs` 之 `procStat`(execSync〔tasklist〕,已套 ③;`pidOfPort` 不再 execSync,見 R15);取樣器停止見 `WScanStress` 之 `finally`(已套 ②).
-- 對應:`test/unit-k6.test.mjs`、`test/unit-procStat.test.mjs`、`test/unit-WScanStress.test.mjs`.
+- 內容:①每個 `spawn` 須掛 `error` 事件,spawn 失敗(ENOENT/EACCES/EPERM,Windows 對非執行檔為同步拋 `spawn UNKNOWN`)時關閉寫入串流並 reject 帶明確訊息,不得成為未捕捉例外;`k6.log` 之寫入串流 `error` 須**先於 spawn** 掛上,`end` 回呼帶出之錯誤亦 reject(不得誤 resolve).②呼叫端以 `try/finally` 停止取樣器(`startSampler` 之計時器不得留著).③子行程一律 `windowsHide: true`(2026-12-04,第 896 項).本套件直接起子行程者只剩 `runK6` 之 `spawn`;版本查詢經 wsemi `execCli`(逾時 30 秒並終止行程樹),監聽者與行程清單經 wsemi(`execProcessPortPidsSync`、`execProcessListSync`),其 `maxBuffer` 與隱藏視窗由 wsemi 擁有;不再執行 `tasklist`.④批次檔(`.cmd`/`.bat`)之 `k6Path` 拒收(`runK6` 之 `spawn` 無法啟動,須於取 session 前拋錯,不得因版本查詢能經 cmd 執行而放行).⑤`taskkill`/終止行程不在本套件範圍(k6 隨 stdio 結束,Ctrl+C 時同主控台一併中止).
+- 盤點:`grep -nE "\b(spawn|spawnSync|execSync|execFile|execFileSync|exec)\(|execCli\(" src/*.mjs`(應只有 `k6.mjs` 之 `spawn` 一處與 `execCli` 一處;`windowsHide: true` 在 `spawn` 之選項).
+- 站點全集與判準:`src/k6.mjs` 之 `runK6`(已套 ①③)、`k6Version`(`execCli`,已套 ③④);`src/procStat.mjs`(不直接起子行程,已套 ③);取樣器停止見 `WScanStress` 之 `finally`(已套 ②).
+- 對應:`test/unit-k6.test.mjs`(spawn 失敗、批次檔、windowsHide)、`test/unit-procStat.test.mjs`(取樣所起子行程皆 windowsHide)、`test/unit-WScanStress.test.mjs`.
 
 ### R06 情境格式:檢核端須涵蓋 k6 腳本讀取之每個欄位
 
@@ -121,7 +123,7 @@
 
 - 內容:①主函數與 `normOpt` 讀取之每個 `opt.<鍵>`,皆在 README〈Options〉表(以 `` `鍵` `` 列出)與主函數 jsdoc 之 `@param` 出現.②README 之範例、主函數 jsdoc 之 `@example` 與 `g.mjs` 為同一份程式(以 `g.mjs` 為源,僅 import 行不同);改範例時三處同步改.③`docs/` 由發布流程產製,不手動產.
 - 盤點:`grep -ohE "opt\.[A-Za-z0-9_]+" src/WScanStress.mjs src/config.mjs | sort -u`(含註解中者,測試只取程式碼行);`node node_modules/mocha/bin/mocha.js --no-parallel test/unit-docs.test.mjs`.
-- 站點全集:`opt` 鍵共 19 個(buildScenario、scenario、getSessions、releaseSessions、fpPending、mode、levels、ramp、dur、gap、batchPerHost、gate、label、k6Path、offline、procPorts、labels、meta、quiet),以測試擷取為準.
+- 站點全集:`opt` 鍵共 22 個(buildScenario、scenario、getSessions、releaseSessions、fpPending、mode、levels、ramp、dur、gap、batchPerHost、gate、label、k6Path、offline、procPorts、labels、meta、quiet、fdTools〔已移除〕、debug、funLog),以測試擷取為準(2026-12-04 起鍵經 `key()`/`rd()`/`readKey()` 讀取,擷取式見 `unit-docs`).
 
 ### R14 外部執行檔(k6.exe)之存放、下載、校驗與離線(摘要;制式規格全文見主控之跨套件規格〈外部執行檔之存放下載校驗與離線〉)
 
@@ -137,7 +139,7 @@
 ### R15 依埠找監聽行程:不自行解析 netstat,失敗不得與「無人監聽」同形(2026-10-30,主控經驗第三十七節)
 
 - 背景:本機 OS(Windows 11 26300＋KB5127936)之系統回報 TCP 連線狀態值錯誤,`netstat -ano` 整列漏列新起之監聽(修前實測:本程序在 `127.0.0.1`、`0.0.0.0`、`::` 各監聽 5 次,netstat 列出 0/15,舊 `pidOfPort` 查得 0/15,回 `''`),對外連線反列 `LISTENING`.以 netstat 之 `LISTENING` 判斷「誰在監聽某埠」者皆誤判.
-- 內容:①依埠找監聽行程只經 wsemi 的 `execProcessPortPidsSync`(Windows 先 `netstat -ano`,查無或失敗再以 `Get-NetTCPConnection -LocalPort` 確認;判定不依狀態欄,以遠端位址為萬用位址且遠端埠 0 判監聽);本套件不自行呼叫或解析 `netstat`,不以 `LISTENING` 字樣判斷.②**查詢失敗不得與無人監聽同形**:`pidOfPort(port)` 回 PID 數字陣列(去重、由小到大),`[]` 只代表已確認無人;查詢失敗與埠號不合法一律拋錯(訊息取自 wsemi 的 `onTrace` 之 `settle.msg`);埠號須為 1~65535 之 Number 整數(字串、小數、`undefined` 皆拋錯).③`snapProcs` 逐鍵 `try/catch`:無人監聽或 tasklist 取不到為 `null`(舊形不變);查詢失敗為 `{ error: <原因字串> }`,不使整次取樣中斷、不使壓測失敗(資源記錄為輔助資訊).④失敗須沿呼叫鏈可見:`WScanStress` 於施壓前、後各自 `log` 失敗行程與原因(`listSnapErrors`);`sys.json` 保留 `{ error }`;`report.mjs` 之 `cpuOf`、`memTxt` 遇 `error` 者回 `null`/`-`(不得算出 `NaN`,R13④),明細列出「施壓前/後查詢監聽行程失敗」與原因.⑤同一埠有多個行程監聽時取 PID 最小者(已排序,故前後兩次取樣取同一個,`cpuOf` 之 PID 相等判斷才成立);其餘 PID 不記錄(取捨:一個服務鍵名對應一個行程;多行程共用一埠屬罕見情形).⑥耗時:本機 OS 上新起之監聽與無人之埠每次約 0.8~1.2 秒(netstat 查無後轉 PowerShell 冷啟動),每級施壓前後各一次、每埠一次;`sec` 於 `procAfter` 取樣之前計得,故不受影響;`spawnSync` 期間阻塞事件迴圈,但此時取樣器已停(`procAfter`)或尚未啟(`procBefore`).⑦`pid` 於 `sys.json` 仍為字串(`procStat(pid)` 介面不變);`pidOfPort` 之 `opt`(`exec`、`platform`)僅供測試注入.
+- 內容:①依埠找監聽行程只經 wsemi 的 `execProcessPortPidsSync`(Windows 先 `netstat -ano`,查無或失敗再以 `Get-NetTCPConnection -LocalPort` 確認;判定不依狀態欄,以遠端位址為萬用位址且遠端埠 0 判監聽);本套件不自行呼叫或解析 `netstat`,不以 `LISTENING` 字樣判斷.②**查詢失敗不得與無人監聽同形**:`pidOfPort(port)` 回 PID 數字陣列(去重、由小到大),`[]` 只代表已確認無人;查詢失敗與埠號不合法一律拋錯(訊息取自 wsemi 的 `onTrace` 之 `settle.msg`);埠號須為 1~65535 之整數(十進位數字字串亦可,判定同 wsemi `iseint` 之 `port`;2026-12-04 第 896 項;小數、`'0x1F90'`、`undefined` 皆拋錯).③`snapProcs` 逐鍵 `try/catch`:無人監聽或行程清單取不到為 `null`(舊形不變);行程資源:PID 經 wsemi `isPidAlive` 篩選後,**一次取樣只列舉一次** wsemi `execProcessListSync`(`memMb` = 工作集位元組/1048576 四捨五入,`cpuSec` = `cpuMs`/1000 捨去;原以 `tasklist /V`);查詢失敗為 `{ error: <原因字串> }`,不使整次取樣中斷、不使壓測失敗(資源記錄為輔助資訊).④失敗須沿呼叫鏈可見:`WScanStress` 於施壓前、後各自 `log` 失敗行程與原因(`listSnapErrors`);`sys.json` 保留 `{ error }`;`report.mjs` 之 `cpuOf`、`memTxt` 遇 `error` 者回 `null`/`-`(不得算出 `NaN`,R13④),明細列出「施壓前/後查詢監聽行程失敗」與原因.⑤同一埠有多個行程監聽時取 PID 最小者(已排序,故前後兩次取樣取同一個,`cpuOf` 之 PID 相等判斷才成立);其餘 PID 不記錄(取捨:一個服務鍵名對應一個行程;多行程共用一埠屬罕見情形).⑥耗時:本機 OS 上新起之監聽與無人之埠每次約 0.8~1.2 秒(netstat 查無後轉 PowerShell 冷啟動),每級施壓前後各一次、每埠一次;`sec` 於 `procAfter` 取樣之前計得,故不受影響;`spawnSync` 期間阻塞事件迴圈,但此時取樣器已停(`procAfter`)或尚未啟(`procBefore`).⑦`pid` 於 `sys.json` 仍為字串(`procStat(pid)` 介面不變);`pidOfPort` 之 `opt`(`exec`、`platform`)與 `procStat`/`snapProcs` 之 `opt.listProcs` 僅供測試注入.
 - 盤點:`grep -nE "netstat|LISTENING|ESTABLISHED|TIME_WAIT|Get-NetTCP" src/*.mjs`(程式碼行應無 `netstat` 之執行與解析,僅註解);`grep -n "execProcessPortPidsSync" src/*.mjs`;連線計數類站點:`grep -nE "ESTABLISHED|TIME_WAIT|connections" src/*.mjs`(應無).
 - 站點全集與判準:
 
@@ -145,7 +147,7 @@
 | --- | --- | --- |
 | `src/procStat.mjs` `pidOfPort` | 轉呼叫 `execProcessPortPidsSync`,失敗拋錯 | 已套 |
 | `src/procStat.mjs` `snapProcs` | 逐鍵取最小 PID,`{ error }` 記錄失敗 | 已套 |
-| `src/procStat.mjs` `procStat`(`tasklist`) | 以 PID 取記憶體與處理器時間,不涉 TCP 連線狀態 | 刻意不套(不受狀態錯置影響;失敗仍為 `null`,未與無人監聽區分:tasklist 取不到之原因不屬本規則) |
+| `src/procStat.mjs` `procStat`(`execProcessListSync`) | 以 PID 取記憶體與處理器時間,不涉 TCP 連線狀態 | 刻意不套(不受狀態錯置影響;失敗仍為 `null`,未與無人監聽區分:清單取不到之原因不屬本規則) |
 | `src/WScanStress.mjs` 兩處 `snapProcs` | 施壓前、後各 `log` 失敗行程 | 已套 |
 | `src/report.mjs` `cpuOf`、`memTxt`、明細 | `error` 者不計並列原因 | 已套 |
 | 純計數連線 | 本套件無(`k6` 之連線失敗比例取自 k6 自己的 `http_req_failed` 指標,不讀 netstat) | 不涉及 |
@@ -186,6 +188,24 @@
 
 - 對應測試:`unit-dateTime.test.mjs`(子行程以 `env.TZ` 指定 7 個時區〔Asia/Taipei、UTC、America/New_York、Pacific/Kiritimati、America/St_Johns、Asia/Kathmandu、Africa/Monrovia〕並斷言 `getTimezoneOffset()` 已生效;跨年、閏日、跨月、月日時分個位數補零、半小時與 45 分偏移、夏令跳時與重疊、歷史地方平時之偏移取整分(含跨年進退位)、年份 0000/0099/9999 與 UTC 越界而本機在界內;年份 -1/10000、年界換算與無效時間之拒絕(含早於 k6 之取得與檢查、不取 session、不建資料夾);同一時刻以前進式假時鐘驗;使用端改 dayjs 全域語系;工具之查得日).假時鐘(`test/tools/dateChild.mjs`)兩種取「現在」之方式(`new Date()`、`Date.now()`)皆換——wsemi 之 `now*2str` 系用後者.測試走 `src` 之 ESM;`dist` UMD 於重產後另以打包安裝驗證.
 
+### R18 session 值之遮蔽:單一遮罩器,寫入與印出之前遮蔽(2026-12-04,第 896 項)
+
+- 內容:①遮蔽規則只由 wsemi `genDiagStreamMasker` 擁有:`scenario.mjs` 之 `genSessionMasker(secrets)`(秘密項 `{ value, label: '<鍵>' }`,`credPatterns: false`——只遮 session 值,不依憑證樣式另遮),`maskSecrets`/`maskDeep`/`maskFile`/`releaseAll` 與 `runK6` 皆經它;不得另寫字串替換.②**k6 之輸出寫入 `k6.log` 與印到主控台之前遮蔽**:`runK6` 對 stdout、stderr 各用一個遮罩器,以列為單位寫入(跨塊之值整段遮蔽,兩串流不插入彼此之列中),結束時 flush 尾列;`WScanStress` 之 `finally` 內 `maskFile` 為第二道.③遮蔽清單須涵蓋 k6 讀到之值:併入 `JSON.parse(清單檔)` 之 sessions(`toJSON`、取值函數);於 `try` 內取得(取值拋錯亦釋放).④`meta.json`(`maskDeep`,先遮蔽再序列化)與 `report.txt`/回傳之 `report`(`maskSecrets`)亦遮蔽;`summary.json`、`sys.json` 為原始結果,不遮蔽(已知範圍).⑤超過 20000 字元之文字完整保留(串流遮罩器分段,不用截斷之 `maskDiagText`).⑥錯誤訊息先遮蔽再取首列(多列之值不露首列).
+- 盤點:`grep -nE "genSessionMasker|maskSecrets|maskDeep|maskFile" src/*.mjs`;`grep -nE "ws\.write|process\.(stdout|stderr)\.write" src/*.mjs`(應只在 `k6.mjs` 之 `emit`).
+- 站點全集與判準:
+
+| 站點 | 作法 | 判準 |
+| --- | --- | --- |
+| `src/k6.mjs` `runK6` 之 stdout、stderr → `k6.log`、主控台 | 各一遮罩器,`emit` 寫出 | 已套 |
+| `src/WScanStress.mjs` `maskFile(k6.log)` | 第二道 | 已套 |
+| `src/WScanStress.mjs` `meta.json` 兩次寫入 | `maskDeep` | 已套 |
+| `src/WScanStress.mjs` 報告 | `maskSecrets(buildReport(…))` | 已套 |
+| `src/scenario.mjs` `releaseAll` 之訊息 | 先遮蔽再取首列 | 已套 |
+| `summary.json`、`sys.json`、`.manifest.json` | 原始內容(清單檔結束即刪) | 刻意不套 |
+| `sessions_pending.json` | 含 session 值(供另行處理) | 刻意不套 |
+
+- 對應:`unit-k6`〈runK6 之主控台遮蔽〉、`unit-scenario`〈maskSecrets〉〈releaseAll〉、`unit-WScanStressFake`、`unit-WScanStress`(真 k6).
+
 ## 2. 規則 → 測試對照
 
 | 規則 | 測試檔 | 案例 |
@@ -201,7 +221,9 @@
 | R16 | `unit-pwOnly.test.mjs`、`unit-capture.test.mjs` | 無直接匯入 playwright/playwright-core 與 `package.json` 宣告;預設啟動點經 w-playwright(`setBrowserTypeForTest` 替身,不啟動瀏覽器)、通道與執行檔轉傳、注入、缺檔 `E_BROWSER_MISSING` |
 | R17 | `unit-dateTime.test.mjs` | 結果資料夾時間段與 `meta.time`(多時區、邊界、單一時刻、時間無法表示之拒絕)、清單工具之預設查得日 |
 | R14 | `unit-binManifest.test.mjs`、`api-ensureBins.test.mjs`、`unit-genBinManifest.test.mjs`、`unit-WScanStress.test.mjs` | 清單與打包(T1/T2)、取得(T3~T8)、主函數接線、更新工具、真 k6 經鏡像實跑 |
-| R15 | `unit-procStat.test.mjs`、`unit-report.test.mjs`、`unit-WScanStress.test.mjs` | 依埠找行程:替身(netstat 有列、狀態錯置、反列 LISTENING、漏列、查詢失敗、多 PID、埠號不合法)＋真實監聽＋真實失敗;`{error}` 之報告;呼叫鏈(日誌、sys.json、報告) |
+| R15 | `unit-procStat.test.mjs`、`unit-report.test.mjs`、`unit-WScanStress.test.mjs` | 依埠找行程:替身(netstat 有列、狀態錯置、反列 LISTENING、漏列、查詢失敗、多 PID、埠號不合法、數字字串)＋真實監聽＋真實失敗;行程清單一次列舉、PID 不存在、清單失敗;子行程 windowsHide;`{error}` 之報告;呼叫鏈(日誌、sys.json、報告) |
+| R18 | `unit-k6`、`unit-scenario`、`unit-WScanStressFake`、`unit-WScanStress` | 主控台與 k6.log 之遮蔽(跨塊、跨串流交錯、兩層跳脫形、尾列、quiet);清單檔值(toJSON);報告;取值拋錯仍釋放;多列之值;超長文字 |
+| 改動範圍 → 測試 | `test/*.test.mjs`(全套約 40 秒,一律全跑) | 本套件無瀏覽器 e2e 分組;`unit-capture` 之實擷 3 案用受管 headless shell |
 
 ## 3. 破壞性變更紀錄
 
@@ -224,6 +246,8 @@
   ④多個行程監聽同一埠:原取 `netstat` 輸出中第一個符合列,現取 PID 最小者.
   ⑤本機 OS(netstat 漏列新起之監聽)上,修前 `procPorts` 之資源欄全為 `-`(誤判無人監聽),修後可取得;代價為每埠每次查詢約 1 秒(施壓前、後各一次).
   ④新增 `WScanStress.ensureBins`、`src/ensureBins.mjs`、環境變數 `W_BIN_CACHE`/`W_BIN_MIRROR`/`W_BIN_OFFLINE`、相依 `wsemi`、`toolg/genBinManifest.mjs`;`npm test` 不再下載 k6(實跑所需之 k6 見 R09 ⑤).
+- 第 5 次(2026-12-04,第 896 項,k6 輸出遮蔽、opt 判型與改用 wsemi;版本未動;逐項見 README〈Breaking changes〉;詳 R03、R05、R15、R18):
+  ①相依 `wsemi` 升 `^1.9.102`.②k6 之 stdout/stderr 遮蔽 session 值後以列為單位寫入 `k6.log` 與主控台;report.txt 亦遮蔽.③opt 經 `getOptReader`(非一般物件拒、繼承屬性不讀、`null` 視為未給);數值類不收布林/`'0x10'`、收數字字串;`gap` 超限取預設;`label` 尾點/空白拒;`k6Path`/`offline` 嚴格;`ramp`/`dur` 須為字串;`procPorts` 假值拒.④`ensureBins` 非一般物件 `E_ARG`.⑤`k6Version` 非同步、批次檔拒;行程資源改 `execProcessListSync`.
 - 第 4 次(2026-12-04,第 866 項,結果資料夾名之時間改 wsemi `date2str`;版本未動;詳 R17):
   ①相依 `wsemi` 升 `^1.9.98`;`src/` 不再 `import dayjs`,`dist` 不再內嵌 dayjs.
   ②系統時間無效或換算後之本機年份超出 0000～9999 時於取得 k6、取 session 之前拒絕(原照常執行並建怪名夾;無效時間則取得 session 後拋 `RangeError`).

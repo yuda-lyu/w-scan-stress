@@ -317,6 +317,89 @@ describe('capture: 事件處理(假瀏覽器, 不需 playwright 之瀏覽器)', 
         assert.deepEqual(r.diff.removed, ['S1 | /old'])
     })
 
+    it('opt 為 null、url 非字串(非 URL 物件)者: 須給網頁網址, 不啟動瀏覽器', async function () {
+        let started = 0
+        let launchBrowser = async () => {
+            started++
+            return fakeBrowser().browser
+        }
+        //規則: 須給網頁網址(opt.url); opt 為 null 視為未給
+        await assert.rejects(capture(path.join(fd, 'n.json'), null), /須給網頁網址/)
+        for (let url of [{}, 5, true, '', ['http://127.0.0.1:8099']]) {
+            await assert.rejects(capture(path.join(fd, 'n.json'), { url, launchBrowser }), /須給網頁網址/, String(url))
+        }
+        assert.equal(started, 0)
+    })
+
+    it('url 為 URL 物件: 可', async function () {
+        let r = await capture(path.join(fd, 'urlobj.json'), { url: new URL(U), launchBrowser: async () => fakeBrowser().browser, steps: [] })
+        //規則: url 可為 URL 物件, 以其 href 記錄
+        assert.equal(JSON.parse(fs.readFileSync(r.fpOut, 'utf8')).url, '/')
+    })
+
+    it('maskUrl 給了而非函數: 拒絕(不改用預設之遮蔽)', async function () {
+        //規則: 網址遮蔽函數給了而無效即拒絕
+        await assert.rejects(capture(path.join(fd, 'mu.json'), { url: U, maskUrl: 'x', launchBrowser: async () => fakeBrowser().browser, steps: [] }), /opt\.maskUrl 須為函數/)
+    })
+
+    it('maskUrl 讀取拋錯: 拒絕(不改用預設之遮蔽)', async function () {
+        let o = { url: U, launchBrowser: async () => fakeBrowser().browser, steps: [] }
+        Object.defineProperty(o, 'maskUrl', {
+            enumerable: true,
+            get() {
+                throw new Error('boom')
+            },
+        })
+        //規則: 網址遮蔽函數讀不到即拒絕
+        await assert.rejects(capture(path.join(fd, 'mu2.json'), o), /opt\.maskUrl 讀取失敗/)
+    })
+
+    it('decode、步驟拋出非 Error 之值: 以其訊息記錄; fpBase 內容損毀之訊息不帶檔案內容', async function () {
+        let fpBase = path.join(fd, 'bad_base.json')
+        fs.writeFileSync(fpBase, '{ SECRETSNIPPET-123456', 'utf8')
+        let { browser, page } = fakeBrowser()
+        let logs = []
+        let orig = console.log
+        console.log = (m) => logs.push(String(m))
+        let r
+        try {
+            r = await capture(path.join(fd, 'msg.json'), {
+                url: U,
+                launchBrowser: async () => browser,
+                decode: () => {
+                    throw '解碼失敗-字串' // eslint-disable-line no-throw-literal
+                },
+                steps: [
+                    {
+                        name: 'one',
+                        run: () => {
+                            page.emit('requestfinished', fakeReq('/a'))
+                        },
+                        waitMs: 50,
+                    },
+                    {
+                        name: 'two',
+                        run: () => {
+                            throw '步驟失敗-字串\n第二列' // eslint-disable-line no-throw-literal
+                        },
+                    },
+                ],
+                fpBase,
+            })
+        }
+        finally {
+            console.log = orig
+        }
+        let j = JSON.parse(fs.readFileSync(r.fpOut, 'utf8'))
+        //規則: 解讀失敗記於該筆之 decodeError; 步驟失敗印首列訊息並繼續
+        assert.equal(j.reqs[0].decodeError, '解碼失敗-字串')
+        assert.ok(logs.some((m) => m.includes('步驟[S2_two]失敗: 步驟失敗-字串') && !m.includes('第二列')), logs.join('\n'))
+        //規則: 無法讀取上次之擷取結果者不比對, 訊息不帶檔案內容
+        let warn = logs.find((m) => m.includes('無法讀取上次之擷取結果'))
+        assert.ok(warn && !warn.includes('SECRETSNIPPET'), logs.join('\n'))
+        assert.equal(r.diff, null)
+    })
+
 })
 
 

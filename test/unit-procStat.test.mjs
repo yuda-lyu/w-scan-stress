@@ -5,7 +5,8 @@
 //   pidOfPort: 經 wsemi 之 execProcessPortPidsSync 取監聽指定埠之行程 PID 陣列(數字、由小到大);
 //              判定不依 netstat 之狀態欄(本機 OS 之 TCP 狀態值有錯置, netstat 亦會漏列新起之監聽: 漏列時以 Get-NetTCPConnection 確認);
 //              空陣列只代表已確認無人監聽, 查詢失敗與埠號不合法一律拋錯, 不以空陣列代替
-//   procStat: 以 tasklist 取行程之記憶體(MB)與累計處理器時間(秒), 取不到為 null
+//   procStat: PID 存在(wsemi isPidAlive)者自行程清單(wsemi execProcessListSync)取記憶體(工作集, MB)與累計處理器時間(秒), 取不到為 null;
+//             snapProcs 一次取樣只列舉一次行程
 //   snapProcs: 依行程鍵名對埠號取各行程之資源; 無人監聽為 null, 查詢監聽者失敗為 { error }; 多個行程監聽同一埠取 PID 最小者
 //   listSnapErrors: 列出查詢監聽者失敗之行程
 //   startSampler: 每秒取樣整機處理器使用率與記憶體, 停止後不再取樣
@@ -14,6 +15,7 @@ import { strict as assert } from 'assert'
 import net from 'net'
 import { pidOfPort, procStat, snapProcs, listSnapErrors, startSampler } from '../src/procStat.mjs'
 import { row, ns, BG, ps, ok, err, fakeExec } from './tools/portExec.mjs'
+import { tapSpawn } from './tools/spawnTap.mjs'
 
 
 describe('procStat', function () {
@@ -122,13 +124,19 @@ describe('procStat', function () {
             assert.deepEqual(r.pids, [1111, 2222])
         })
 
-        it('埠號須為 1~65535 之整數(Number): 其餘拋錯且不執行任何子指令', function () {
-            for (let v of [undefined, null, '8080', '80.3', '8093|1', '', 0, 65536, 1.5, -1, NaN, Infinity, [8080], {}]) {
+        it('埠號須為 1~65535 之整數(數字或十進位數字字串): 其餘拋錯且不執行任何子指令', function () {
+            for (let v of [undefined, null, '8080x', '0x1F90', '80.3', '8093|1', '', 0, 65536, 1.5, -1, NaN, Infinity, true, [8080], {}]) {
                 let calls = []
                 //規則: 埠號須為整數, 其他值不合法(不將其組入子指令), 不合法為拋錯而非空陣列
                 assert.throws(() => pidOfPort(v, { platform: 'win32', exec: fakeExec({}, calls) }), /port/, String(v))
                 assert.deepEqual(calls, [], String(v))
             }
+        })
+
+        it('數字字串之埠號: 轉為數字後查詢', function () {
+            let exec = fakeExec({ netstat: ok(ns([row('TCP', '0.0.0.0:8001', '0.0.0.0:0', 'LISTENING', '1234')])) })
+            //規則: 數字字串一經判為數字, 其後使用轉換後之數值(K4)
+            assert.deepEqual(pidOfPort(' 8001 ', { platform: 'win32', exec }), [1234])
         })
     })
 
@@ -183,6 +191,72 @@ describe('procStat', function () {
         //規則: 取不到則回傳null
         assert.equal(procStat(''), null)
         assert.equal(procStat('99999999'), null)
+    })
+
+
+    describe('行程清單與存活判定(wsemi execProcessListSync、isPidAlive)', function () {
+
+        it('不存在之 PID: null, 不列舉行程', function () {
+            let n = 0
+            let listProcs = () => {
+                n++
+                return []
+            }
+            //規則: PID 不存在即 null(存活判定, 不為此列舉全部行程)
+            assert.equal(procStat('99999999', { listProcs }), null)
+            assert.equal(procStat('', { listProcs }), null)
+            assert.equal(n, 0)
+        })
+
+        it('由清單取記憶體(工作集 MB, 四捨五入)與累計處理器時間(秒, 捨去)', function () {
+            let listProcs = () => [{ pid: process.pid, memBytes: 10 * 1048576 + 600000, cpuMs: 61999 }]
+            //規則: memMb 為工作集位元組 / 1048576 四捨五入, cpuSec 為累計處理器時間之整秒
+            assert.deepStrictEqual(procStat(String(process.pid), { listProcs }), { pid: String(process.pid), memMb: 11, cpuSec: 61 })
+        })
+
+        it('清單查詢失敗(null)或清單內無此 PID: null', function () {
+            //規則: 取不到則回傳 null
+            assert.equal(procStat(String(process.pid), { listProcs: () => null }), null)
+            assert.equal(procStat(String(process.pid), { listProcs: () => [] }), null)
+        })
+
+        it('snapProcs: 一次取樣只列舉一次行程; 無人監聽時不列舉', function () {
+            let n = 0
+            let listProcs = () => {
+                n++
+                return [{ pid: process.pid, memBytes: 1048576, cpuMs: 1000 }, { pid: process.ppid, memBytes: 2097152, cpuMs: 2000 }]
+            }
+            let exec = fakeExec({
+                netstat: ok(ns([
+                    row('TCP', '0.0.0.0:8001', '0.0.0.0:0', 'LISTENING', String(process.pid)),
+                    row('TCP', '0.0.0.0:8002', '0.0.0.0:0', 'LISTENING', String(process.ppid)),
+                ])),
+                powershell: ok(ps([])),
+            })
+            let r = snapProcs({ a: 8001, b: 8002, c: 8003 }, { platform: 'win32', exec, listProcs })
+            //規則: 各行程之資源取自同一次清單
+            assert.deepStrictEqual(r, { a: { pid: String(process.pid), memMb: 1, cpuSec: 1 }, b: { pid: String(process.ppid), memMb: 2, cpuSec: 2 }, c: null })
+            assert.equal(n, 1)
+            n = 0
+            assert.deepStrictEqual(snapProcs({ c: 8003 }, { platform: 'win32', exec, listProcs }), { c: null })
+            assert.equal(n, 0)
+        })
+
+        it('取樣所起之子行程皆 windowsHide', function () {
+            let tap = tapSpawn()
+            let r
+            try {
+                r = snapProcs({ self: port })
+            }
+            finally {
+                tap.restore()
+            }
+            //規則: 子行程不開可見視窗(且確有起子行程)
+            assert.equal(r.self.pid, String(process.pid))
+            assert.ok(tap.calls.length > 0)
+            assert.deepStrictEqual(tap.calls.filter((c) => c.opt.windowsHide !== true).map((c) => c.cmd), [])
+        })
+
     })
 
 

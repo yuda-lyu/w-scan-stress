@@ -1,12 +1,14 @@
 // 情境(scenario)與 session:使用方傳入之請求動線, 格式見 k6Scenario.js 之說明; 本模組檢查其格式、摘要其內容,
 // 並處理 session: 遮蔽日誌與 meta 中 session 之值、釋放 session(釋放失敗不遮蓋呼叫端之錯誤, 也不遺失 session)
 import fs from 'node:fs'
+import isobj from 'wsemi/src/isobj.mjs'
+import genDiagStreamMasker from 'wsemi/src/genDiagStreamMasker.mjs'
+import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
 import { RESERVED_METRICS } from './config.mjs'
 
 
 // k6 之 b64decode(標準編碼)接受之字串: 4 字元一組, 末組可為 2 字元加 == 或 3 字元加 =, 空字串亦可
 const B64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
-const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v)
 const isNum = (v, min) => typeof v === 'number' && Number.isFinite(v) && v >= min
 const isPosInt = (v) => Number.isInteger(v) && v > 0
 
@@ -26,10 +28,10 @@ const isEq = (v) => v === null || typeof v === 'string' || typeof v === 'boolean
  * @returns {Object} 回傳原情境物件
  */
 export function validateScenario(sc) {
-    if (!sc || typeof sc !== 'object') throw new Error('情境須為物件')
+    if (!isobj(sc)) throw new Error('情境須為物件')
     if (!Array.isArray(sc.phases) || sc.phases.length === 0) throw new Error('情境須有 phases(非空陣列)')
-    if (sc.bodies !== undefined && !isObj(sc.bodies)) throw new Error('bodies 須為物件')
-    if (sc.bodiesPerVu !== undefined && !isObj(sc.bodiesPerVu)) throw new Error('bodiesPerVu 須為物件')
+    if (sc.bodies !== undefined && !isobj(sc.bodies)) throw new Error('bodies 須為物件')
+    if (sc.bodiesPerVu !== undefined && !isobj(sc.bodiesPerVu)) throw new Error('bodiesPerVu 須為物件')
     const bodies = sc.bodies || {}
     const bodiesPerVu = sc.bodiesPerVu || {}
     for (const k of Object.keys(bodies)) {
@@ -42,30 +44,30 @@ export function validateScenario(sc) {
         })
     }
     const ckReq = (r, where) => {
-        if (!r || typeof r !== 'object') throw new Error(`${where}: 請求須為物件`)
+        if (!isobj(r)) throw new Error(`${where}: 請求須為物件`)
         if (typeof r.name !== 'string' || !/^[\w.:-]+$/.test(r.name) || r.name === '__proto__') throw new Error(`${where}: 請求之 name 須為英數字、底線、點、冒號或連字號(不得為 __proto__):${r.name}`)
         if (!r.url) throw new Error(`${where}: 請求須有 url`)
         if (typeof r.url !== 'string') throw new Error(`${where}: url 須為字串`)
         if (r.method !== undefined && !(typeof r.method === 'string' && /^[A-Za-z][\w-]*$/.test(r.method))) throw new Error(`${where}: method 須為英文字母開頭、僅含英數字、底線與連字號之字串:${r.method}`)
-        if (r.headers !== undefined && !isObj(r.headers)) throw new Error(`${where}: headers 須為物件`)
+        if (r.headers !== undefined && !isobj(r.headers)) throw new Error(`${where}: headers 須為物件`)
         if (r.body !== undefined && r.body !== null) {
-            if (!isObj(r.body)) throw new Error(`${where}: body 須為物件({ ref }、{ refPerVu } 或 { text })`)
+            if (!isobj(r.body)) throw new Error(`${where}: body 須為物件({ ref }、{ refPerVu } 或 { text })`)
             if (r.body.ref !== undefined && !Object.hasOwn(bodies, r.body.ref)) throw new Error(`${where}: body.ref 不在 bodies:${r.body.ref}`)
             if (r.body.refPerVu !== undefined && !Object.hasOwn(bodiesPerVu, r.body.refPerVu)) throw new Error(`${where}: body.refPerVu 不在 bodiesPerVu:${r.body.refPerVu}`)
             if (r.body.text !== undefined && typeof r.body.text !== 'string') throw new Error(`${where}: body.text 須為字串`)
         }
         const c = r.check
         if (c !== undefined && c !== null) {
-            if (!isObj(c)) throw new Error(`${where}: check 須為物件`)
+            if (!isobj(c)) throw new Error(`${where}: check 須為物件`)
             if (c.status !== undefined && !(Array.isArray(c.status) && c.status.length > 0 && dense(c.status).every(Number.isInteger))) throw new Error(`${where}: check.status 須為非空之整數陣列`)
             if (c.header !== undefined) {
-                if (!(isObj(c.header) && typeof c.header.name === 'string' && c.header.name)) throw new Error(`${where}: check.header 須為有 name 之物件`)
+                if (!(isobj(c.header) && typeof c.header.name === 'string' && c.header.name)) throw new Error(`${where}: check.header 須為有 name 之物件`)
                 if (typeof c.header.equals !== 'string') throw new Error(`${where}: check.header.equals 須為字串`)
             }
             if (c.json !== undefined) {
                 if (!Array.isArray(c.json)) throw new Error(`${where}: check.json 須為陣列`)
                 dense(c.json).forEach((q, i) => {
-                    if (!isObj(q) || typeof q.path !== 'string' || !q.path) throw new Error(`${where}: check.json[${i}] 須有 path`)
+                    if (!isobj(q) || typeof q.path !== 'string' || !q.path) throw new Error(`${where}: check.json[${i}] 須有 path`)
                     if (!isEq(q.equals)) throw new Error(`${where}: check.json[${i}].equals 須為字串、有限數字、布林或 null(缺少時缺欄位會被視為相等)`)
                 })
             }
@@ -73,7 +75,7 @@ export function validateScenario(sc) {
     }
     dense(sc.phases).forEach((ph, i) => {
         const where = `phases[${i}]`
-        if (!isObj(ph)) throw new Error(`${where} 須為物件`)
+        if (!isobj(ph)) throw new Error(`${where} 須為物件`)
         if (ph.name !== undefined && typeof ph.name !== 'string') throw new Error(`${where}: name 須為字串`)
         if (ph.kind === 'requests') {
             if (!Array.isArray(ph.steps) || ph.steps.length === 0) throw new Error(`${where}: requests 須有 steps(非空陣列)`)
@@ -91,7 +93,7 @@ export function validateScenario(sc) {
             if (!isPosInt(ph.sec)) throw new Error(`${where}: stay 須有 sec(正整數, 以秒計, k6 腳本逐秒執行)`)
             if (!Array.isArray(ph.ticks)) throw new Error(`${where}: stay 須有 ticks(陣列)`)
             dense(ph.ticks).forEach((tk, j) => {
-                if (!isObj(tk)) throw new Error(`${where}.ticks[${j}] 須為物件`)
+                if (!isobj(tk)) throw new Error(`${where}.ticks[${j}] 須為物件`)
                 if (!isPosInt(tk.every)) throw new Error(`${where}.ticks[${j}]: every 須為正整數(以秒計)`)
                 if (!Array.isArray(tk.reqs)) throw new Error(`${where}.ticks[${j}]: reqs 須為請求之陣列`)
                 dense(tk.reqs).forEach((r, k) => ckReq(r, `${where}.ticks[${j}].reqs[${k}]`))
@@ -151,6 +153,23 @@ export function collectSecrets(sessions) {
 
 
 /**
+ * 建立session值之串流遮罩器(wsemi之genDiagStreamMasker)：值(含JSON一、兩層跳脫形)改為<變數名>
+ *
+ * 只遮已登錄之session值(credPatterns為false，不依憑證樣式另遮其他文字)；變數名超過62字元或含控制字元者，該值改為***
+ *
+ * @param {Array} secrets 輸入collectSecrets之結果
+ * @returns {Object} 回傳{push,flush}，push(chunk)回傳此時可交出之已遮蔽文字，flush()回傳其餘
+ */
+export function genSessionMasker(secrets) {
+    return genDiagStreamMasker(secrets.map(({ key, value }) => ({ value, label: `<${key}>` })), { credPatterns: false })
+}
+
+
+// 以同一遮罩器逐段遮蔽整段文字(push 加 flush; flush 後重設, 可重複使用)
+const maskBy = (sm, text) => sm.push(String(text)) + sm.flush()
+
+
+/**
  * 遮蔽文字中之session值為<變數名>
  *
  * @param {String} text 輸入文字
@@ -158,11 +177,7 @@ export function collectSecrets(sessions) {
  * @returns {String} 回傳遮蔽後之文字
  */
 export function maskSecrets(text, secrets) {
-    let t = String(text)
-    for (const { key, value } of secrets) {
-        if (t.includes(value)) t = t.split(value).join(`<${key}>`)
-    }
-    return t
+    return maskBy(genSessionMasker(secrets), text)
 }
 
 
@@ -176,10 +191,14 @@ export function maskSecrets(text, secrets) {
  * @returns {*} 回傳遮蔽後之複本
  */
 export function maskDeep(v, secrets) {
-    if (typeof v === 'string') return maskSecrets(v, secrets)
-    if (Array.isArray(v)) return v.map((x) => maskDeep(x, secrets))
-    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [maskSecrets(k, secrets), maskDeep(x, secrets)]))
-    return v
+    const sm = genSessionMasker(secrets)
+    const walk = (x) => {
+        if (typeof x === 'string') return maskBy(sm, x)
+        if (Array.isArray(x)) return x.map(walk)
+        if (x && typeof x === 'object') return Object.fromEntries(Object.entries(x).map(([k, y]) => [maskBy(sm, k), walk(y)]))
+        return x
+    }
+    return walk(v)
 }
 
 
@@ -218,7 +237,8 @@ export async function releaseAll(releaseFn, sessions, secrets, log) {
         log('opt.releaseSessions 須回傳未能釋放者之陣列(全部釋放則為空陣列), 視為全部未能釋放')
     }
     catch (err) {
-        log(`opt.releaseSessions 拋錯, 視為全部未能釋放: ${maskSecrets(String((err && err.message) || err).split('\n')[0], secrets)}`)
+        //先遮蔽再取首列: 含換行之 session 值若先取首列會露出其首列
+        log(`opt.releaseSessions 拋錯, 視為全部未能釋放: ${maskSecrets(getErrorMessage(err), secrets).split('\n')[0]}`)
     }
     return sessions
 }

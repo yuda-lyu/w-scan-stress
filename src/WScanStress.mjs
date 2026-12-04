@@ -6,16 +6,23 @@
 //   1) 取得 k6(經 ensureBins 依 bin/manifest.json 自快取、鏡像或 k6 官方發布之版本標籤網址取得並校驗; 或使用指定之執行檔), 並確認可執行
 //   2) 以 opt.getSessions 取得各虛擬使用者之 session, 以 opt.buildScenario(或 opt.scenario)取得情境並檢查格式, 寫入清單檔(結束即刪)
 //   3) 依同時在線人數逐級執行 k6, 每級記錄整機與指定行程之處理器、記憶體; 任一級觸發安全閘即不再加壓
-//   4) 以 opt.releaseSessions 釋放 session(如登出; 取得 session 後之任何失敗亦釋放), 遮蔽日誌中 session 之值, 產製文字報告
+//   4) 以 opt.releaseSessions 釋放 session(如登出; 取得 session 後之任何失敗亦釋放), 產製文字報告
+// session 之值(含清單檔內即 k6 讀到之值)於 k6 輸出寫入 k6.log 與印到主控台前、meta.json、report.txt 皆遮蔽為 <鍵>
 // 結果落 fdOut/<時間>_<標籤>/: meta.json、各級 vusNNN/(或 smoke/)之 summary.json、sys.json、k6.log, 以及 report.txt。
-// 僅支援 Windows(k6 之 Windows 版; 依埠找行程經 wsemi 之 execProcessPortPidsSync(netstat、Get-NetTCPConnection), 行程之資源以 tasklist 取得)。
+// 僅支援 Windows(k6 之 Windows 版; 依埠找行程經 wsemi 之 execProcessPortPidsSync(netstat、Get-NetTCPConnection), 行程之資源經 wsemi 之 execProcessListSync 取得)。
 import fs from 'node:fs'
 import os from 'node:os'
-import { join, resolve, dirname } from 'node:path'
+import { join, resolve } from 'node:path'
 import date2str from 'wsemi/src/date2str.mjs'
-import { normOpt } from './config.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
+import isobj from 'wsemi/src/isobj.mjs'
+import delay from 'wsemi/src/delay.mjs'
+import fsWriteTextAtomic from 'wsemi/src/fsWriteTextAtomic.mjs'
+import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
+import getClearPathName from 'wsemi/src/getClearPathName.mjs'
+import { normOpt, readKey } from './config.mjs'
 import ensureBins from './ensureBins.mjs'
-import { validateScenario, summarizeScenario, collectSecrets, maskDeep, maskFile, releaseAll } from './scenario.mjs'
+import { validateScenario, summarizeScenario, collectSecrets, maskSecrets, maskDeep, maskFile, releaseAll } from './scenario.mjs'
 import { locateK6Script, k6Version, runK6, gateTriggered } from './k6.mjs'
 import { snapProcs, listSnapErrors, startSampler } from './procStat.mjs'
 import { buildReport } from './report.mjs'
@@ -24,6 +31,8 @@ import { buildReport } from './report.mjs'
 /**
  * 存未能釋放之session(含session之值)，依序嘗試各路徑，第一個成功者即止
  *
+ * 以wsemi之fsWriteTextAtomic寫入(先寫暫存檔再取代目標，不就地改寫既有檔案；上層資料夾自動建立)
+ *
  * @param {Array} pending 輸入未能釋放之session陣列
  * @param {Array} fps 輸入候選之存檔路徑字串陣列
  * @param {Function} log 輸入訊息輸出函數
@@ -31,15 +40,21 @@ import { buildReport } from './report.mjs'
  */
 const savePending = (pending, fps, log) => {
     for (const fp of fps) {
+        let ok = false
+        let msg = ''
         try {
-            fs.mkdirSync(dirname(fp), { recursive: true })
-            fs.writeFileSync(fp, JSON.stringify(pending), 'utf8')
+            const r = fsWriteTextAtomic(fp, JSON.stringify(pending))
+            ok = !r.error
+            msg = ok ? '' : getErrorMessage(r.error)
+        }
+        catch (e) {
+            msg = getErrorMessage(e) //序列化失敗(如含BigInt或循環參照)
+        }
+        if (ok) {
             log(`未能釋放 ${pending.length} 個, 已存 ${fp}, 請另行處理後刪除`)
             return fp
         }
-        catch (err) {
-            log(`未能釋放之 session 無法存於 ${fp}: ${err.message}`)
-        }
+        log(`未能釋放之 session 無法存於 ${fp}: ${msg}`)
     }
     log('未能釋放之 session 皆無法存檔: 流程成功時可由回傳值之 pending 取得, 流程失敗(reject)時即遺失, 請自行處理')
     return ''
@@ -69,17 +84,19 @@ const savePending = (pending, fps, log) => {
  * @param {Array} [opt.levels=[10,25,50,75,100,150,200]] 輸入逐級之同時在線人數陣列
  * @param {String} [opt.ramp='30s'] 輸入每級之爬升時間字串(k6之時間格式，如30s、3m、1m30s)
  * @param {String} [opt.dur='3m'] 輸入每級之持續時間字串(k6之時間格式，如30s、3m、1m30s)
- * @param {Number} [opt.gap=30] 輸入級間休息秒數
+ * @param {Number} [opt.gap=30] 輸入級間休息秒數(非負數)；gap×1000超過計時器上限2147483647者視為未給而取預設
  * @param {Number} [opt.batchPerHost=6] 輸入同一批請求對同一主機之並行連線數
  * @param {Object} [opt.gate] 輸入安全閘與門檻之覆寫，鍵同config.mjs之GATE{failRate,appErrRate,p95Ms,timeout,nameP95Ms}
- * @param {String} [opt.label=''] 輸入結果資料夾之標籤字串，不得含路徑分隔或檔名禁用字元，預設由模式與級距組成
- * @param {String} [opt.k6Path=''] 輸入指定之k6執行檔路徑字串，給予則不經ensureBins取得
- * @param {Boolean} [opt.offline=false] 輸入是否不連網(只用快取與W_BIN_MIRROR鏡像內已備之k6)布林值，true等同環境變數W_BIN_OFFLINE=1
+ * @param {String} [opt.label=''] 輸入結果資料夾之標籤字串，不得含路徑分隔、檔名禁用字元或控制字元，尾端不得為點或空白，至多100字元，預設由模式與級距組成
+ * @param {String} [opt.k6Path=''] 輸入指定之k6執行檔路徑字串(不收.cmd、.bat)，給予則不經ensureBins取得；非字串即拋錯
+ * @param {Boolean} [opt.offline=false] 輸入是否不連網(只用快取與W_BIN_MIRROR鏡像內已備之k6)布林值，true等同環境變數W_BIN_OFFLINE=1；非布林值即拋錯
  * @param {*} [opt.fdTools] 已移除之選項，給予即拋錯(k6存於快取，改以環境變數W_BIN_CACHE指定，或以opt.k6Path指定執行檔)
  * @param {Object} [opt.procPorts={}] 輸入記錄資源之行程鍵名對埠號物件(依埠找監聽之行程，經wsemi之execProcessPortPidsSync，同一埠有多個行程監聽時取PID最小者)，例如{api:8000,auth:8001}；無人監聽者sys.json為null，查詢失敗者為{error}並印於日誌、列於報告
  * @param {Object} [opt.labels={}] 輸入報告中請求分組、計時與行程之顯示名稱物件，例如{login:'登入',api:'主服務'}
  * @param {Object|Function} [opt.meta={}] 輸入附加於meta.json之使用方資訊物件，或於取得session與情境後產生之函數(傳入{sessions,scenario}，回傳物件或其Promise)，不得含session之值
- * @param {Boolean} [opt.quiet=false] 輸入是否不將k6之輸出顯示於主控台布林值(一律寫入k6.log)
+ * @param {Boolean} [opt.quiet=false] 輸入是否不將k6之輸出顯示於主控台布林值(一律寫入k6.log)；顯示時session之值遮蔽為<鍵>
+ * @param {Boolean} [opt.debug=false] 輸入是否於可省略之opt鍵(gap超過上限、quiet、labels、meta)非預期而改用預設時輸出警告布林值，須恰為true才生效
+ * @param {Function} [opt.funLog] 輸入警告輸出函數，格式為(msg,{fn,reason,key})=>{}，僅opt.debug為true時使用，未給則用console.warn
  * @returns {Promise} 回傳Promise，resolve回傳{fdRun,report,levels,pending}，fdRun為結果資料夾，report為文字報告，levels為各級之{vus,code,gate}，pending為未能釋放之session，reject回傳錯誤訊息
  * @example
  *
@@ -179,16 +196,32 @@ async function WScanStress(fdOut, opt = {}) {
     const log = (m) => console.log(m)
 
     //0) opt, 固定之情境先檢查格式(不下載 k6、不取 session)
+    //opt 經 getOptReader: undefined、null 視為未給; 只讀自有屬性, 每鍵只讀一次(檢核之值即使用之值)
+    const rd = getOptReader('w-scan-stress WScanStress', opt)
+    if (rd.opt === 'invalid' || rd.opt === 'unreadable') throw new Error('opt 須為一般物件')
+    const key = (k) => readKey(rd, k)
     //已移除之 opt.fdTools 明確拒絕(同 w-scan-dep), 免舊呼叫端以為預放之 k6 仍被沿用
-    if (opt.fdTools !== undefined) throw new Error('opt.fdTools 已移除;k6 存於快取,改以環境變數 W_BIN_CACHE 指定,或以 opt.k6Path 指定執行檔,見 README〈外部執行檔〉')
-    if (typeof opt.buildScenario !== 'function' && !opt.scenario) throw new Error('須給情境(opt.buildScenario 或 opt.scenario)')
-    for (const k of ['buildScenario', 'getSessions', 'releaseSessions']) {
-        if (opt[k] !== undefined && typeof opt[k] !== 'function') throw new Error(`opt.${k} 須為函數`)
+    if ((key('fdTools') ?? undefined) !== undefined) throw new Error('opt.fdTools 已移除;k6 存於快取,改以環境變數 W_BIN_CACHE 指定,或以 opt.k6Path 指定執行檔,見 README〈外部執行檔〉')
+    const buildScenario = key('buildScenario') ?? undefined
+    const getSessions = key('getSessions') ?? undefined
+    const releaseSessions = key('releaseSessions') ?? undefined
+    const scenario = key('scenario')
+    if (typeof buildScenario !== 'function' && !scenario) throw new Error('須給情境(opt.buildScenario 或 opt.scenario)')
+    for (const [k, v] of [['buildScenario', buildScenario], ['getSessions', getSessions], ['releaseSessions', releaseSessions]]) {
+        if (v !== undefined && typeof v !== 'function') throw new Error(`opt.${k} 須為函數`)
     }
-    if (typeof opt.buildScenario !== 'function') validateScenario(opt.scenario)
-    const { mode, levels, ramp, dur, gap, batchPerHost, gate, label, procPorts } = normOpt(opt)
+    if (typeof buildScenario !== 'function') validateScenario(scenario)
+    const { mode, levels, ramp, dur, gap, batchPerHost, gate, label, procPorts } = normOpt(opt, rd)
     const outDir = resolve(fdOut)
-    const quiet = opt.quiet === true
+    const quiet = rd('quiet', false, (v) => typeof v === 'boolean', 'a boolean', 'false')
+    //k6Path(啟動之執行檔)、offline(是否連網)給了而無效即拒絕, 不改用預設
+    const k6Path = key('k6Path') ?? ''
+    if (typeof k6Path !== 'string') throw new Error('opt.k6Path 須為字串')
+    const offline = key('offline') ?? false
+    if (typeof offline !== 'boolean') throw new Error('opt.offline 須為布林值')
+    const fpPending = rd.read('fpPending')
+    const labels = rd('labels', {}, isobj, 'an object', '{}')
+    const metaIn = rd('meta', {}, (v) => typeof v === 'function' || isobj(v), 'an object or a function', '{}')
 
     //結果資料夾名稱含時間(本機時間)避免覆蓋; meta.time 取自同一個 d
     //date2str 回本機時間 'YYYY-MM-DDTHH:mm:ss±HH:mm'(ASCII 數字; 偏移含秒之歷史地方平時取最接近之整分並依之換算), 取至分組成 'YYYY-MM-DD_HHmm';
@@ -204,7 +237,7 @@ async function WScanStress(fdOut, opt = {}) {
     log('════════════════════════════════════════════')
 
     //1) k6, 取得後確認可執行(不可執行即於取 session 前拋錯)
-    let k6Exe = opt.k6Path ? resolve(opt.k6Path) : ''
+    let k6Exe = k6Path ? resolve(k6Path) : ''
     if (k6Exe) {
         if (!fs.existsSync(k6Exe)) throw new Error(`指定之 k6 不存在:${k6Exe}`)
     }
@@ -212,7 +245,7 @@ async function WScanStress(fdOut, opt = {}) {
         //k6.exe 經 ensureBins 取得(快取 → 鏡像 → k6 官方發布之版本標籤網址, 皆以清單之 sha256 與大小校驗); 取不到即於取 session 之前拋錯
         const bins = await ensureBins({
             names: 'k6.exe',
-            ...(opt.offline === true ? { offline: true } : {}),
+            ...(offline ? { offline: true } : {}),
             onProgress: (p) => {
                 if (p.step === 'download') log(`[k6] 下載 ${p.file} ...`)
                 else if (p.step === 'extract') log(`[k6] 解壓 ${p.member} ...`)
@@ -220,7 +253,7 @@ async function WScanStress(fdOut, opt = {}) {
         })
         k6Exe = bins['k6.exe']
     }
-    const k6Ver = k6Version(k6Exe)
+    const k6Ver = await k6Version(k6Exe)
     const fpScript = locateK6Script()
 
     //結果資料夾於取 session 之前以非遞迴 mkdir 原子保留(同分鐘同標籤之並行呼叫不會共用同一夾), 同標籤者加序號;
@@ -243,9 +276,9 @@ async function WScanStress(fdOut, opt = {}) {
     const nVus = Math.max(...levels)
     let sessions = null
     try {
-        sessions = typeof opt.getSessions === 'function' ? await opt.getSessions(nVus) : [{}]
+        sessions = getSessions ? await getSessions.call(opt, nVus) : [{}]
         if (!Array.isArray(sessions) || sessions.length === 0) throw new Error('opt.getSessions 須回傳非空陣列')
-        if (Array.from(sessions).some((s) => !s || typeof s !== 'object' || Array.isArray(s))) throw new Error('opt.getSessions 須回傳 session 物件之陣列')
+        if (!Array.from(sessions).every(isobj)) throw new Error('opt.getSessions 須回傳 session 物件之陣列')
     }
     catch (err) {
         try {
@@ -256,18 +289,23 @@ async function WScanStress(fdOut, opt = {}) {
         }
         throw err
     }
-    const secrets = collectSecrets(sessions)
+    let secrets = []
     const fpMf = join(fdRun, '.manifest.json')
     const fpMeta = join(fdRun, 'meta.json')
     const rLevels = []
     let pending = []
     let meta = null
     try {
-        const sc = validateScenario(typeof opt.buildScenario === 'function' ? await opt.buildScenario({ sessions, nVus }) : opt.scenario)
-        fs.writeFileSync(fpMf, JSON.stringify({ sessions, scenario: sc }), 'utf8')
+        //遮蔽清單於 try 內取得(session 取值拋錯亦須釋放)
+        secrets = collectSecrets(sessions)
+        const sc = validateScenario(buildScenario ? await buildScenario.call(opt, { sessions, nVus }) : scenario)
+        const manifest = JSON.stringify({ sessions, scenario: sc })
+        //清單檔內之值(經 toJSON、取值函數者)即 k6 讀到之值, 併入遮蔽清單
+        secrets = collectSecrets([...JSON.parse(manifest).sessions, ...sessions])
+        fs.writeFileSync(fpMf, manifest, 'utf8')
 
         //meta(不含 session 之值), 使用方之資訊可於取得 session 與情境後產生
-        const metaUser = typeof opt.meta === 'function' ? await opt.meta({ sessions, scenario: sc }) : opt.meta
+        const metaUser = typeof metaIn === 'function' ? await metaIn.call(opt, { sessions, scenario: sc }) : metaIn
         meta = {
             time: d.toISOString(),
             mode,
@@ -281,11 +319,11 @@ async function WScanStress(fdOut, opt = {}) {
             scenario: summarizeScenario(sc),
             nSessions: sessions.length,
             procPorts,
-            labels: opt.labels || {},
+            labels,
             k6: k6Ver,
             node: process.version,
             machine: { cpu: os.cpus()[0].model, cores: os.cpus().length, memGb: Math.round(os.totalmem() / 1024 / 1024 / 1024), os: `${os.type()} ${os.release()}` },
-            ...(metaUser || {}),
+            ...(isobj(metaUser) ? metaUser : {}),
         }
         fs.writeFileSync(fpMeta, JSON.stringify(maskDeep(meta, secrets), null, 2), 'utf8')
 
@@ -317,8 +355,8 @@ async function WScanStress(fdOut, opt = {}) {
                     GATE_P95_MS: String(gate.p95Ms),
                     NAME_P95_MS: String(gate.nameP95Ms),
                     TIMEOUT: gate.timeout,
-                    OUT: fpSummary.replace(/\\/g, '/'),
-                }, fdLevel, quiet)
+                    OUT: getClearPathName(fpSummary, { sep: '/' }).path,
+                }, fdLevel, quiet, secrets)
             }
             finally {
                 samples = stopSampler()
@@ -344,7 +382,7 @@ async function WScanStress(fdOut, opt = {}) {
             }
             if (i < levels.length - 1) {
                 log(`休息 ${gap} 秒, 待各服務回穩`)
-                await new Promise((resolve) => setTimeout(resolve, gap * 1000))
+                await delay(gap * 1000) //gap 已由 normOpt 限於計時器範圍內
             }
         }
     }
@@ -357,17 +395,17 @@ async function WScanStress(fdOut, opt = {}) {
         catch (err) {
             log(`無法刪除清單檔 ${fpMf}(含 session 之值), 請手動刪除: ${err.message}`)
         }
-        if (typeof opt.releaseSessions === 'function') {
-            pending = await releaseAll(opt.releaseSessions, sessions, secrets, log)
+        if (releaseSessions) {
+            pending = await releaseAll(releaseSessions, sessions, secrets, log)
             log(`已釋放 ${Math.max(0, sessions.length - pending.length)}/${sessions.length} 個 session`)
             if (pending.length > 0) {
                 //opt.fpPending 無法寫入時改存結果資料夾內, 避免 session 遺失
-                savePending(pending, [opt.fpPending ? resolve(opt.fpPending) : '', join(fdRun, 'sessions_pending.json')].filter((fp, i, a) => fp && a.indexOf(fp) === i), log)
+                savePending(pending, [fpPending ? resolve(fpPending) : '', join(fdRun, 'sessions_pending.json')].filter((fp, i, a) => fp && a.indexOf(fp) === i), log)
             }
         }
         if (meta) {
             try {
-                meta.nReleased = typeof opt.releaseSessions === 'function' ? Math.max(0, sessions.length - pending.length) : 0
+                meta.nReleased = releaseSessions ? Math.max(0, sessions.length - pending.length) : 0
                 fs.writeFileSync(fpMeta, JSON.stringify(maskDeep(meta, secrets), null, 2), 'utf8')
             }
             catch (err) {
@@ -376,8 +414,8 @@ async function WScanStress(fdOut, opt = {}) {
         }
     }
 
-    //報告
-    const report = buildReport(fdRun)
+    //報告(彙總內之名稱等可能含 session 之值, 遮蔽後存檔與回傳)
+    const report = maskSecrets(buildReport(fdRun), secrets)
     fs.writeFileSync(join(fdRun, 'report.txt'), report, 'utf8')
     log(report)
     log('════════════════════════════════════════════')

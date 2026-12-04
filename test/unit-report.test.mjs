@@ -200,6 +200,12 @@ describe('report: buildReport', function () {
         assert.ok(!txt.includes('查詢監聽行程失敗'))
     })
 
+    it('opt 為 null 或非一般物件: 視為未給', function () {
+        //規則: opt 可省略, 非預期者視為未給(dspec〈輸入參數之檢測機制〉K3、V4)
+        assert.equal(buildReport(fdRun, null), txt)
+        assert.equal(buildReport(fdRun, 'x'), txt)
+    })
+
     it('fixtures 未被改動', function () {
         //報告為唯讀: 不寫入結果資料夾(檔案清單與內容雜湊皆與呼叫前相同; 呼叫前之快照於本檔載入時取得)
         assert.deepEqual(snapshot(fdRun), snap0)

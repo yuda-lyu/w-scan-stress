@@ -1,6 +1,7 @@
 // 對照:比較兩次 k6 之彙總(summary.json), 輸出前後對照之文字(改善倍數、門檻由 ✗ 轉 ✓ 之項目);
 // 分組與計時皆取自兩次之彙總本身; 兩次須為相同參數(相同在線人數、持續時間、情境)才可直接對照
 import fs from 'node:fs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import { GATE_METRICS } from './config.mjs'
 import { namesOf, timersOf } from './report.mjs'
 
@@ -34,16 +35,17 @@ export function ratio(a, b, lower = true) {
  *
  * @param {String} fpA 輸入前次summary.json路徑字串
  * @param {String} fpB 輸入後次summary.json路徑字串
- * @param {Object} [opt={}] 輸入設定物件
+ * @param {Object} [opt={}] 輸入設定物件，undefined、null或非一般物件視為未給
  * @param {String} [opt.labA='前'] 輸入前次之標籤字串
  * @param {String} [opt.labB='後'] 輸入後次之標籤字串
  * @param {Object} [opt.labels={}] 輸入請求分組與計時之顯示名稱物件
  * @returns {String} 回傳對照文字
  */
 export function buildCompare(fpA, fpB, opt = {}) {
-    const labA = opt.labA || '前'
-    const labB = opt.labB || '後'
-    const labels = opt.labels || {}
+    const rd = getOptReader('w-scan-stress buildCompare', opt)
+    const labA = rd.read('labA') || '前'
+    const labB = rd.read('labB') || '後'
+    const labels = rd.read('labels') || {}
     const [A, B] = [fpA, fpB].map((fp) => {
         const m = JSON.parse(fs.readFileSync(fp, 'utf8')).metrics
         if (!m || typeof m !== 'object') throw new Error(`彙總內無 metrics(非 k6 之 summary.json?):${fp}`)

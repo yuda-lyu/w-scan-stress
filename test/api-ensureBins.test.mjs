@@ -1,7 +1,7 @@
 //
 // api: 外部執行檔 k6.exe 之取得(src/ensureBins.mjs)與主函數之接線
 //
-// 對應規格: 外部執行檔之存放下載校驗與離線(制式規格, C:\opensrcOper\dspec) D1~D4、O1~O4、M5、E2、E3 與 §8 T3~T8
+// 對應規格: 外部執行檔之存放下載校驗與離線(主控之跨套件規格) D1~D4、O1~O4、M5、E2、E3 與 §8 T3~T8
 // 本套件為主幹模式(floating)之廠商檔: 清單 bin/manifest.json 記 k6 之版本標籤資產網址(zip)與解出之 k6.exe 之校驗值。
 // k6 之真檔(zip 約 30MB)不入 repo, 故下載路徑以「與真清單同形」之合成清單驗證: 取真清單, 僅把 zip 與解出檔之 sha256、大小換成合成內容之值
 // (網址、成員路徑、鍵名皆沿用真清單), 套件根為暫存夾內之副本(src/ensureBins.mjs 或整個 src/ 之副本＋合成清單)。
@@ -444,6 +444,47 @@ describe('ensureBins: 取得 k6.exe(合成清單與本機伺服器)', function (
         }
     })
 
+    it('opt 非一般物件(字串、陣列、class 實例、已撤銷之 Proxy): E_ARG, 先於任何下載, 不展開其鍵', async function () {
+        class O {
+            constructor() {
+                this.offline = true
+            }
+        }
+        const p = Proxy.revocable({}, {})
+        p.revoke()
+        //離線且全域 fetch 禁用: 受測碼若放行亦不連網
+        const fetchBak = globalThis.fetch
+        globalThis.fetch = fetchBan
+        try {
+            for (const [name, v] of [['string', 'abc'], ['array', [1]], ['class', new O()], ['proxy', p.proxy], ['number', 5]]) {
+                const err = await withEnv({ W_BIN_OFFLINE: '1', W_BIN_MIRROR: undefined, W_BIN_CACHE: newDir('cache') }, () => catchErr(() => ensureBinsReal(v)))
+                //規則: 本入口有嚴格鍵, opt 非一般物件或不可讀即拒(dspec〈輸入參數之檢測機制〉§4 V4)
+                assert.ok(err && err.code === 'E_ARG', `${name}: ${err && err.message}`)
+                assert.ok(err.message === 'invalid opt: must be a readable object', `${name}: ${err.message}`)
+            }
+        }
+        finally {
+            globalThis.fetch = fetchBak
+        }
+        assert.deepStrictEqual(banned, [])
+    })
+
+    it('opt 之存取器以原 opt 為 this 取值: 離線設定不因轉傳而失效', async function () {
+        const { ensureBins } = await mkRoot(synthA)
+        const opt = {
+            cacheDir: newDir('cache'),
+            mirror: '',
+            fetch: fetchBan,
+            get offline() {
+                return this === opt
+            },
+        }
+        const err = await catchErr(() => ensureBins(opt))
+        //規則: 轉傳不改變呼叫端 opt 之值
+        assert.strictEqual(err && err.code, 'E_OFFLINE_MISSING', err && err.message)
+        assert.deepStrictEqual(banned, [])
+    })
+
     it('D3: 預設快取位於套件根之 bin-cache/, 與載入時之工作目錄無關', function () {
         //套件根於模組載入時決定, 故以子行程於他處工作目錄載入(被安裝為相依套件時, 載入時之工作目錄為使用者專案而非套件根);
         //為不在本套件根建立 bin-cache/, 於暫存夾組假套件根(src/ensureBins.mjs 之副本＋清單)
@@ -508,15 +549,21 @@ describe('WScanStress: 以 ensureBins 取得 k6.exe(整個 src/ 之副本＋合�
     let mirror = ''
 
     let isK6 = (cmd) => path.basename(String(cmd)).toLowerCase() === 'k6.exe'
-    let fakeChild = () => {
+    //fakeChild, 假子行程(不設 pid: 免任何收尾誤對他行程動作); version 時印版本字串, 輸出送達後才發 close
+    let fakeChild = (args) => {
         const ch = new EventEmitter()
+        ch.stdin = new PassThrough()
         ch.stdout = new PassThrough()
         ch.stderr = new PassThrough()
         ch.kill = () => {}
         setImmediate(() => {
+            if (args[0] === 'version') ch.stdout.write('k6 v0.0.0 (fake)\n')
             ch.stdout.end()
             ch.stderr.end()
-            ch.emit('close', 0)
+            setImmediate(() => {
+                ch.emit('exit', 0)
+                ch.emit('close', 0)
+            })
         })
         return ch
     }
@@ -552,12 +599,11 @@ describe('WScanStress: 以 ensureBins 取得 k6.exe(整個 src/ 之副本＋合�
         }
         cp.spawnSync = (cmd, args, o) => {
             calls.spawnSync.push({ cmd: String(cmd), args })
-            if (isK6(cmd)) return { status: 0, stdout: 'k6 v0.0.0 (fake)\n', stderr: '', error: undefined }
             return orig.spawnSync(cmd, args, o)
         }
         cp.spawn = (cmd, args, o) => {
             calls.spawn.push({ cmd: String(cmd), args })
-            if (isK6(cmd)) return fakeChild()
+            if (isK6(cmd)) return fakeChild(args)
             return orig.spawn(cmd, args, o)
         }
         syncBuiltinESMExports()
@@ -589,8 +635,7 @@ describe('WScanStress: 以 ensureBins 取得 k6.exe(整個 src/ 之副本＋合�
         //規則(D1、E2): k6.exe 經 ensureBins 取得(快取 → 鏡像 → GitHub), 校驗後存於快取夾
         assert.deepStrictEqual(hashFile(fpExe), hashExe)
         //規則: 啟動者須為 ensureBins 回傳之路徑(非 src/、非舊的工具資料夾)
-        assert.deepStrictEqual(calls.spawnSync.filter((v) => isK6(v.cmd)).map((v) => [v.cmd, v.args]), [[fpExe, ['version']]])
-        assert.deepStrictEqual(calls.spawn.filter((v) => isK6(v.cmd)).map((v) => [v.cmd, v.args[0]]), [[fpExe, 'run']])
+        assert.deepStrictEqual(calls.spawn.filter((v) => isK6(v.cmd)).map((v) => [v.cmd, v.args[0]]), [[fpExe, 'version'], [fpExe, 'run']])
         //規則(§8 T3): 取得時不連網
         assert.deepStrictEqual(netCalls, [])
         assert.strictEqual(r.levels.length, 1)
@@ -604,8 +649,7 @@ describe('WScanStress: 以 ensureBins 取得 k6.exe(整個 src/ 之副本＋合�
         fs.writeFileSync(fpK6, 'own')
         const cacheRoot = path.join(fdt, 'cache-b')
         await run({ k6Path: fpK6 }, { W_BIN_CACHE: cacheRoot, W_BIN_MIRROR: mirror, W_BIN_OFFLINE: '1' })
-        assert.deepStrictEqual(calls.spawnSync.filter((v) => isK6(v.cmd)).map((v) => v.cmd), [fpK6])
-        assert.deepStrictEqual(calls.spawn.filter((v) => isK6(v.cmd)).map((v) => v.cmd), [fpK6])
+        assert.deepStrictEqual(calls.spawn.filter((v) => isK6(v.cmd)).map((v) => [v.cmd, v.args[0]]), [[fpK6, 'version'], [fpK6, 'run']])
         assert.ok(!fs.existsSync(cacheRoot))
         assert.deepStrictEqual(netCalls, [])
     })
@@ -614,7 +658,7 @@ describe('WScanStress: 以 ensureBins 取得 k6.exe(整個 src/ 之副本＋合�
         const cacheRoot = path.join(fdt, 'cache-c')
         await run({ offline: true }, { W_BIN_CACHE: cacheRoot, W_BIN_MIRROR: mirror })
         const fpExe = path.join(cacheRoot, 'w-scan-stress', hashExe.sha256, 'k6.exe')
-        assert.deepStrictEqual(calls.spawn.filter((v) => isK6(v.cmd)).map((v) => v.cmd), [fpExe])
+        assert.deepStrictEqual(calls.spawn.filter((v) => isK6(v.cmd)).map((v) => v.cmd), [fpExe, fpExe])
         assert.deepStrictEqual(netCalls, [])
     })
 

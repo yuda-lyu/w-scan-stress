@@ -1,10 +1,15 @@
-// k6 之執行:取得本套件之 k6 腳本路徑與 k6 版本, 執行一級 k6(輸出同時寫入 k6.log), 判斷該級是否觸發安全閘
+// k6 之執行:取得本套件之 k6 腳本路徑與 k6 版本, 執行一級 k6(輸出遮蔽 session 值後寫入 k6.log 與主控台), 判斷該級是否觸發安全閘
 // 安全閘之判定只依 k6 腳本設定之三項中止門檻(見 config.mjs 之 GATE_METRICS), 各請求分組之 p95 門檻只供報告標示
 import fs from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
+import execCli from 'wsemi/src/execCli.mjs'
+import fsReadJson from 'wsemi/src/fsReadJson.mjs'
+import isobj from 'wsemi/src/isobj.mjs'
+import iseobj from 'wsemi/src/iseobj.mjs'
 import { GATE_METRICS } from './config.mjs'
+import { genSessionMasker } from './scenario.mjs'
 
 
 /**
@@ -24,12 +29,15 @@ export function locateK6Script() {
 /**
  * 取k6之版本字串，k6不存在或不可執行即拋錯
  *
+ * 批次檔(.cmd、.bat)拒收：施壓時以spawn啟動k6，批次檔無法啟動
+ *
  * @param {String} exe 輸入k6執行檔路徑字串
- * @returns {String} 回傳k6之版本字串
+ * @returns {Promise} 回傳Promise，resolve回傳k6之版本字串，reject回傳錯誤訊息
  */
-export function k6Version(exe) {
-    const r = spawnSync(exe, ['version'], { encoding: 'utf8', timeout: 30000 })
-    if (r.error || r.status !== 0) throw new Error(`無法執行 k6:${exe}(${r.error ? r.error.message : `離開碼 ${r.status}`})`)
+export async function k6Version(exe) {
+    if (/\.(cmd|bat)$/i.test(exe)) throw new Error(`無法執行 k6:${exe}(批次檔不受支援, 須為 k6 執行檔)`)
+    const r = await execCli(exe, ['version'], { timeoutMs: 30000 })
+    if (!r.ok) throw new Error(`無法執行 k6:${exe}(${/^Exit code /.test(r.error) ? `離開碼 ${r.code}` : r.error})`)
     return (r.stdout || '').trim()
 }
 
@@ -37,14 +45,17 @@ export function k6Version(exe) {
 /**
  * 執行一級k6，輸出同時寫入k6.log，回傳k6之離開碼
  *
+ * stdout、stderr各經串流遮罩器遮蔽session值後，以列為單位寫入k6.log與主控台(quiet為true者不寫主控台)：跨塊之值整段遮蔽，兩串流不互相插入列中；無換行之尾列於結束時交出
+ *
  * @param {String} exe 輸入k6執行檔路徑字串
  * @param {String} fpScript 輸入k6腳本路徑字串
  * @param {Object} env 輸入帶入k6之環境變數物件
  * @param {String} fdLevel 輸入該級之輸出資料夾路徑字串
  * @param {Boolean} quiet 輸入是否不輸出至主控台布林值
+ * @param {Array} [secrets=[]] 輸入collectSecrets之結果，寫入k6.log與主控台前遮蔽
  * @returns {Promise} 回傳Promise，resolve回傳離開碼，reject回傳錯誤訊息(k6無法啟動或k6.log無法寫入)
  */
-export function runK6(exe, fpScript, env, fdLevel, quiet) {
+export function runK6(exe, fpScript, env, fdLevel, quiet, secrets = []) {
     return new Promise((resolve, reject) => {
         let ch = null
         let settled = false
@@ -56,31 +67,36 @@ export function runK6(exe, fpScript, env, fdLevel, quiet) {
             settled = true
             reject(new Error(`無法寫入 k6.log:${err.message}`))
         })
-        //收尾: 關閉 k6.log 後才完成; 關閉時帶出之錯誤(如延後發生之開檔失敗)亦視為失敗, 不誤 resolve
+        //stdout、stderr 各一個遮罩器; emit 把交出之已遮蔽文字寫入 k6.log 與主控台
+        const sinks = [
+            { mask: genSessionMasker(secrets), con: process.stdout },
+            { mask: genSessionMasker(secrets), con: process.stderr },
+        ]
+        const emit = (sink, t) => {
+            if (!t) return
+            if (!quiet) sink.con.write(t)
+            ws.write(t)
+        }
+        //收尾: 交出無換行之尾列, 關閉 k6.log 後才完成; 關閉時帶出之錯誤(如延後發生之開檔失敗)亦視為失敗, 不誤 resolve
         const settle = (done) => {
             if (settled) return
             settled = true
+            for (const sink of sinks) emit(sink, sink.mask.flush())
             ws.end((err) => {
                 if (err) reject(new Error(`無法寫入 k6.log:${err.message}`))
                 else done()
             })
         }
         try {
-            ch = spawn(exe, ['run', fpScript], { env: { ...process.env, ...env } })
+            ch = spawn(exe, ['run', fpScript], { env: { ...process.env, ...env }, windowsHide: true })
         }
         catch (err) {
             //Windows 對無法執行之檔案(如非執行檔)會同步拋錯(spawn UNKNOWN)
             settle(() => reject(new Error(`無法啟動 k6:${exe}(${err.message})`)))
             return
         }
-        ch.stdout.on('data', (b) => {
-            if (!quiet) process.stdout.write(b)
-            ws.write(b)
-        })
-        ch.stderr.on('data', (b) => {
-            if (!quiet) process.stderr.write(b)
-            ws.write(b)
-        })
+        ch.stdout.on('data', (b) => emit(sinks[0], sinks[0].mask.push(b)))
+        ch.stderr.on('data', (b) => emit(sinks[1], sinks[1].mask.push(b)))
         ch.on('error', (err) => {
             settle(() => reject(new Error(`無法啟動 k6:${exe}(${err.message})`)))
         })
@@ -101,18 +117,13 @@ export function runK6(exe, fpScript, env, fdLevel, quiet) {
  * @returns {Boolean} 回傳是否觸發布林值
  */
 export function gateTriggered(fpSummary) {
-    if (!fs.existsSync(fpSummary)) return true
-    let m = null
-    try {
-        m = JSON.parse(fs.readFileSync(fpSummary, 'utf8')).metrics
-    }
-    catch {
-        return true
-    }
-    if (!m || typeof m !== 'object' || Array.isArray(m)) return true
+    const r = fsReadJson(fpSummary)
+    if (r.error) return true
+    const m = isobj(r.success) ? r.success.metrics : null
+    if (!isobj(m)) return true
     for (const k of GATE_METRICS) {
         const th = m[k] && m[k].thresholds
-        if (!th || typeof th !== 'object' || Object.keys(th).length === 0) return true
+        if (!iseobj(th)) return true
         if (Object.values(th).some((t) => !t || !t.ok)) return true
     }
     return false

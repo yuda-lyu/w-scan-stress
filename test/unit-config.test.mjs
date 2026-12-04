@@ -100,7 +100,7 @@ describe('config: normOpt', function () {
         assert.deepEqual(normOpt({ gate: { failRate: 0 } }).gate, { ...GATE, failRate: 0 })
         //規則: 門檻為非負數
         for (let k of ['failRate', 'appErrRate', 'p95Ms', 'nameP95Ms']) {
-            for (let v of [-1, '1', NaN, Infinity]) {
+            for (let v of [-1, 'x', NaN, Infinity]) {
                 assert.throws(() => normOpt({ gate: { [k]: v } }), new RegExp(`opt\\.gate\\.${k}`), `${k}=${v}`)
             }
         }
@@ -136,10 +136,89 @@ describe('config: normOpt', function () {
     it('procPorts: 值為 1~65535 之整數', function () {
         assert.deepEqual(normOpt({ procPorts: { api: 8000, auth: 65535 } }).procPorts, { api: 8000, auth: 65535 })
         //規則: 值須為1~65535之整數, 錯誤訊息指出鍵名
-        for (let v of [0, 65536, 1.5, '8000', null]) {
+        for (let v of [0, 65536, 1.5, '8000x', null]) {
             assert.throws(() => normOpt({ procPorts: { api: v } }), /opt\.procPorts\.api/, String(v))
         }
         assert.throws(() => normOpt({ procPorts: [] }), /opt\.procPorts 須為物件/)
+    })
+
+    it('數值類不收布林、十六進位寫法與包裝物件', function () {
+        //規則: levels、gap、batchPerHost、gate 之門檻、procPorts 之值只收數字與十進位數字字串(true 不當 1, '0x10' 不當 16)
+        for (let v of [[true], ['0x10'], ['0b11'], [new Number(5)]]) { // eslint-disable-line no-new-wrappers
+            assert.throws(() => normOpt({ levels: v }), /opt\.levels 須為正整數之非空陣列/, String(v))
+        }
+        assert.throws(() => normOpt({ gap: true }), /opt\.gap 須為非負數/)
+        assert.throws(() => normOpt({ gap: '0x10' }), /opt\.gap 須為非負數/)
+        assert.throws(() => normOpt({ batchPerHost: true }), /opt\.batchPerHost 須為正整數/)
+        assert.throws(() => normOpt({ batchPerHost: '0x6' }), /opt\.batchPerHost 須為正整數/)
+        assert.throws(() => normOpt({ gate: { p95Ms: '0x10' } }), /opt\.gate\.p95Ms/)
+        assert.throws(() => normOpt({ gate: { failRate: true } }), /opt\.gate\.failRate/)
+        assert.throws(() => normOpt({ procPorts: { api: '0x50' } }), /opt\.procPorts\.api/)
+    })
+
+    it('gap 超過計時器上限(秒×1000 > 2147483647): 視為未給, 取預設; 上限值本身照用', function () {
+        //規則: 超出計時範圍之 gap 視為未給改用預設(dspec〈輸入參數之檢測機制〉K3), 不得使級間休息變為 1 毫秒
+        assert.equal(normOpt({ gap: 1e10 }).gap, DEFAULTS.gap)
+        assert.equal(normOpt({ gap: '2147484' }).gap, DEFAULTS.gap)
+        assert.equal(normOpt({ gap: 2147483.647 }).gap, 2147483.647)
+    })
+
+    it('gate 之門檻與 procPorts 之值收數字字串, 轉為數字後使用', function () {
+        //規則: 數字字串一經判為數字, 其後一律使用轉換後之數值(K4)
+        let r = normOpt({ gate: { failRate: '0.1', appErrRate: ' 0 ', p95Ms: '100', nameP95Ms: '1e3' }, procPorts: { api: '8000', auth: ' 8001 ' } })
+        assert.deepStrictEqual([r.gate.failRate, r.gate.appErrRate, r.gate.p95Ms, r.gate.nameP95Ms], [0.1, 0, 100, 1000])
+        assert.deepStrictEqual(r.procPorts, { api: 8000, auth: 8001 })
+    })
+
+    it('label: 尾端為點或空白者拒收(Windows 會自資料夾名去除), 保留裝置名可(夾名前有時間)', function () {
+        //規則: label 併入結果資料夾名<時間>_<標籤>, 組成之名須為合法之單一資料夾名
+        for (let v of ['a.', 'a ', '.', '..']) {
+            assert.throws(() => normOpt({ label: v }), /opt\.label/, JSON.stringify(v))
+        }
+        for (let v of ['CON', 'nul.txt', '.hidden', 'a b.c']) {
+            assert.equal(normOpt({ label: v }).label, v)
+        }
+    })
+
+    it('施壓相關之鍵讀取拋錯: 拒絕, 不改用預設', function () {
+        //規則: 決定施壓內容、寫入目標之鍵讀取拋錯即拒絕
+        for (let k of ['mode', 'levels', 'ramp', 'dur', 'gap', 'batchPerHost', 'gate', 'label', 'fpPending', 'procPorts']) {
+            let o = {}
+            Object.defineProperty(o, k, {
+                enumerable: true,
+                get() {
+                    throw new Error('boom')
+                },
+            })
+            assert.throws(() => normOpt(o), new RegExp(`opt\\.${k} 讀取失敗`), k)
+        }
+    })
+
+    it('檢核之值即使用之值: levels 元素只讀一次; ramp、dur 須為字串; procPorts 給 false 等拒收', function () {
+        //規則: 檢核通過之值即其後使用之值(K4)
+        let n = 0
+        let a = [1]
+        Object.defineProperty(a, 0, {
+            enumerable: true,
+            get: () => (n++ === 0 ? 3 : 0),
+        })
+        assert.deepStrictEqual(normOpt({ levels: a }).levels, [3])
+        let t = {
+            toString: () => '1s',
+        }
+        assert.throws(() => normOpt({ ramp: t }), /opt\.ramp/)
+        assert.throws(() => normOpt({ dur: t }), /opt\.dur/)
+        //規則: 只有 undefined、null 視為未給
+        for (let v of [false, 0, '']) {
+            assert.throws(() => normOpt({ procPorts: v }), /opt\.procPorts 須為物件/, String(v))
+        }
+        assert.deepStrictEqual(normOpt({ procPorts: null }).procPorts, {})
+    })
+
+    it('gate、procPorts 給 Map 等非物件者拒收(不得靜默改用預設)', function () {
+        //規則: gate、procPorts 須為物件
+        assert.throws(() => normOpt({ gate: new Map([['p95Ms', 1]]) }), /opt\.gate 須為物件/)
+        assert.throws(() => normOpt({ procPorts: new Map([['api', 8000]]) }), /opt\.procPorts 須為物件/)
     })
 
 })

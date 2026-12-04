@@ -28,6 +28,15 @@
 - **不需真 k6 即可走完主函數 smoke**:`k6Path: process.execPath`,子行程之工作目錄放 `version`(印版本)與 `run`(`process.exit(0)`)兩個無副檔名腳本;彙總不存在視為安全閘觸發,仍會產出結果資料夾、`meta.json` 與報告.
 - **在 `npm pack` 解開之目錄跑全套**:包內沒有 `.gitignore`/`.npmignore`,`unit-binManifest` 之 npm 包案會把誘餌檔算進包而紅;沒有 `bin-cache/` 則實跑 12 案略過(以環境變數 `W_BIN_CACHE` 經 `quiet-run` 指向原快取未生效,原因未查).把兩個忽略檔與 `bin-cache/` 複製進去後 182 全過(2026-12-04).
 
+## 遮蔽與改用 wsemi(2026-12-04,第 896 項)
+
+- **子行程兩個串流寫同一檔時,事後遮蔽不可靠**:stderr 插在 stdout 跨塊之值中間,值被切開後字串比對找不到(舊版既有;假 k6 以兩段 100ms 間隔可確定性重現).遮蔽要放在寫入之前、每個串流各一個行遮罩器.測「檔案不含秘密」時只斷言全值會假綠,要斷言「完整之遮蔽列存在」或比對值之片段.
+- **遮蔽清單要取自實際交給子行程之值**:`Object.entries(session)` 與 `JSON.stringify(session)` 對有 `toJSON` 之類別實例不同,前者可能一個值都收不到.
+- **`getErrorMessage` 對空訊息回 `''`**:不可用「錯誤字串空否」判成敗(本輪一度把序列化失敗記為已存檔,外審抓出).
+- **wsemi 判型函數之效能足夠**:`genDiagStreamMasker` 200 個秘密、3.5 MB 日誌約 65 ms,比逐值 `split/join` 快.
+- **`execCli` 取代 `spawnSync` 會多收 `.cmd`/`.bat`**(經 cmd 或 shim 執行),而 `spawn` 起不來:先驗版本、後以 `spawn` 啟動者,須自行拒收批次檔,否則取 session 後才失敗.
+- **假 k6 測接線**:`test/tools/spawnTap.mjs` 以 `createRequire`＋`syncBuiltinESMExports` 攔 `spawn`,把指定之 `k6Path` 改以 node 執行 `test/tools/fakeK6.mjs`;不需真 k6 即可走完主函數.此類測試對舊版跑修前紅時,每案都要帶 `mode: 'smoke'` 與 `k6Path`,並設 `W_BIN_OFFLINE=1`、禁用全域 `fetch`(舊版忽略無效值時會改走下載或預設級距長跑).
+
 ## 外部執行檔(k6;2026-10-29 改造,規格見主控之跨套件規格〈外部執行檔之存放下載校驗與離線〉)
 
 - **主幹模式的每次呼叫都會先取一次主幹清單**:不論快取是否命中,連網模式(未離線)`fsEnsureBins` 先請求 `raw.githubusercontent.com/yuda-lyu/w-scan-stress/master/bin/manifest.json`(上限 1MB,逾時 `stallMs` 30 秒);推 GitHub 前主幹尚無該檔(404)時退回包內基準清單.測試中第二次呼叫「不重新下載」的斷言是 zip 請求數不變,而非零請求;零請求要 `offline: true`.

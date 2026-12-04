@@ -12,6 +12,8 @@ import { strict as assert } from 'assert'
 import fs from 'fs'
 import path from 'path'
 import { locateK6Script, k6Version, runK6, gateTriggered } from '../src/k6.mjs'
+import { collectSecrets } from '../src/scenario.mjs'
+import { tapSpawn, captureConsole } from './tools/spawnTap.mjs'
 
 
 let fd = path.resolve('./test/_tmp/k6')
@@ -37,12 +39,95 @@ describe('k6: locateK6Script、k6Version', function () {
         assert.ok(fs.existsSync(fp))
     })
 
-    it('k6Version: 不存在或不可執行即拋錯並指出路徑', function () {
+    it('k6Version: 不存在或不可執行即拋錯並指出路徑', async function () {
         let fpFake = path.join(fd, 'k6.exe')
         fs.writeFileSync(fpFake, 'not an executable', 'utf8')
         //規則: 不可執行即拋錯並指出路徑
-        assert.throws(() => k6Version(fpFake), (err) => err.message.includes('無法執行 k6') && err.message.includes(fpFake))
-        assert.throws(() => k6Version(path.join(fd, 'none.exe')), /無法執行 k6/)
+        await assert.rejects(async () => k6Version(fpFake), (err) => err.message.includes('無法執行 k6') && err.message.includes(fpFake))
+        await assert.rejects(async () => k6Version(path.join(fd, 'none.exe')), /無法執行 k6/)
+    })
+
+    it('k6Version: 批次檔(.cmd、.bat)拒收(施壓時以 spawn 啟動, 批次檔無法啟動, 須於取 session 前拋錯)', async function () {
+        for (let ext of ['.cmd', '.bat']) {
+            let fp = path.join(fd, `k6${ext}`)
+            fs.writeFileSync(fp, '@echo k6 v9.9.9\r\n', 'utf8')
+            //規則: k6 須可由 runK6 啟動, 否則於取 session 前拋錯
+            await assert.rejects(async () => k6Version(fp), /無法執行 k6/, ext)
+        }
+    })
+
+})
+
+
+describe('k6: runK6 之主控台遮蔽與子行程設定(假 k6, 不發請求)', function () {
+
+    let fdM = path.resolve('./test/_tmp/k6mask')
+    let fakeExe = path.join(fdM, 'k6.exe')
+    let fpMf = path.join(fdM, 'mf.json')
+    let token = 'TOKEN-unit-0123456789abcdef'
+    let odd = 'pw"q\\z-unit-987654'
+    let tap = null
+
+    before(function () {
+        fs.rmSync(fdM, { recursive: true, force: true })
+        fs.mkdirSync(fdM, { recursive: true })
+        fs.writeFileSync(fakeExe, 'fake', 'utf8')
+        fs.writeFileSync(fpMf, JSON.stringify({ sessions: [{ token, odd }] }), 'utf8')
+        tap = tapSpawn({ fakeExe })
+    })
+
+    after(function () {
+        tap.restore()
+        fs.rmSync(fdM, { recursive: true, force: true })
+        assert.ok(!fs.existsSync(fdM))
+    })
+
+    let run = async (name, quiet) => {
+        let fdLevel = path.join(fdM, name)
+        fs.mkdirSync(fdLevel, { recursive: true })
+        return captureConsole(() => runK6(fakeExe, 'x.js', { MANIFEST: fpMf }, fdLevel, quiet, collectSecrets([{ token, odd }])))
+    }
+
+    it('quiet=false: stdout、stderr 印出前遮蔽為 <鍵>(跨塊之值、兩層跳脫形、無換行之尾列)', async function () {
+        let { r, out, err } = await run('loud', false)
+        assert.equal(r, 0)
+        //規則: 印到主控台之 k6 輸出不含 session 之值(含跳脫形)
+        assert.ok(!out.includes(token) && !err.includes(token), out + err)
+        assert.ok(!(out + err).includes('z-unit-987654'), out + err)
+        //規則: 輸出內容照印(值改為 <鍵>), 跨塊之值整段遮蔽, 無換行之尾列於結束時交出
+        assert.ok(out.includes('fake url ?token=<token>&odd=<odd> end\n'), out)
+        assert.ok(out.includes('tail <token> <odd>'), out)
+        assert.ok(err.includes('?token=<token>&odd=<odd>'), err)
+    })
+
+    it('quiet=true: k6 之輸出不印到主控台', async function () {
+        let { out, err } = await run('quiet', true)
+        //規則: quiet 為 true 者不將 k6 之輸出顯示於主控台
+        assert.ok(!out.includes('fake url') && !err.includes('Request Failed'), out + err)
+        assert.ok(fs.readFileSync(path.join(fdM, 'quiet', 'k6.log'), 'utf8').includes('fake url'))
+    })
+
+    it('k6.log 於寫入時即遮蔽: stderr 插在 stdout 跨塊之值中間時, 值不被切開而漏遮', async function () {
+        for (let quiet of [true, false]) {
+            await run(`log-${quiet}`, quiet)
+            let log = fs.readFileSync(path.join(fdM, `log-${quiet}`, 'k6.log'), 'utf8')
+            //規則: k6.log 內之 session 值遮蔽為 <鍵>, 各串流以列為單位寫入
+            assert.ok(log.includes('fake url ?token=<token>&odd=<odd> end\n'), log)
+            assert.ok(log.includes('?token=<token>&odd=<odd>'), log)
+            assert.ok(log.includes('tail <token> <odd>'), log)
+            assert.ok(!log.includes(token.slice(0, 12)) && !log.includes(token.slice(-12)), log)
+        }
+    })
+
+    it('k6 version 與 k6 run 之子行程皆 windowsHide', async function () {
+        tap.calls.length = 0
+        let ver = await k6Version(fakeExe)
+        await run('hide', true)
+        let mine = tap.calls.filter((c) => path.resolve(c.cmd) === fakeExe)
+        //規則: 版本字串
+        assert.equal(ver, 'k6 v0.0.0 (fake)')
+        //規則: 子行程不開可見視窗
+        assert.deepStrictEqual(mine.map((c) => [c.args[0], c.opt.windowsHide]), [['version', true], ['run', true]])
     })
 
 })

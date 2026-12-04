@@ -29,7 +29,7 @@
 <nav >
     
     
-    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="WScanStress.html">WScanStress</a></li></ul><h3>Global</h3><ul><li><a href="global.html#DEFAULTS">DEFAULTS</a></li><li><a href="global.html#GATE">GATE</a></li><li><a href="global.html#GATE_METRICS">GATE_METRICS</a></li><li><a href="global.html#RESERVED_METRICS">RESERVED_METRICS</a></li><li><a href="global.html#buildCompare">buildCompare</a></li><li><a href="global.html#buildReport">buildReport</a></li><li><a href="global.html#capture">capture</a></li><li><a href="global.html#collectSecrets">collectSecrets</a></li><li><a href="global.html#cpuOf">cpuOf</a></li><li><a href="global.html#diffCapture">diffCapture</a></li><li><a href="global.html#ensureBins">ensureBins</a></li><li><a href="global.html#failStat">failStat</a></li><li><a href="global.html#failedChecks">failedChecks</a></li><li><a href="global.html#gateTriggered">gateTriggered</a></li><li><a href="global.html#k6Version">k6Version</a></li><li><a href="global.html#listSnapErrors">listSnapErrors</a></li><li><a href="global.html#loadLevel">loadLevel</a></li><li><a href="global.html#locateK6Script">locateK6Script</a></li><li><a href="global.html#maskDeep">maskDeep</a></li><li><a href="global.html#maskFile">maskFile</a></li><li><a href="global.html#maskSecrets">maskSecrets</a></li><li><a href="global.html#maskUrlDef">maskUrlDef</a></li><li><a href="global.html#namesOf">namesOf</a></li><li><a href="global.html#normOpt">normOpt</a></li><li><a href="global.html#pidOfPort">pidOfPort</a></li><li><a href="global.html#procStat">procStat</a></li><li><a href="global.html#ratio">ratio</a></li><li><a href="global.html#releaseAll">releaseAll</a></li><li><a href="global.html#runK6">runK6</a></li><li><a href="global.html#savePending">savePending</a></li><li><a href="global.html#snapProcs">snapProcs</a></li><li><a href="global.html#startSampler">startSampler</a></li><li><a href="global.html#summarizeScenario">summarizeScenario</a></li><li><a href="global.html#timersOf">timersOf</a></li><li><a href="global.html#validateScenario">validateScenario</a></li></ul>
+    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="WScanStress.html">WScanStress</a></li></ul><h3>Global</h3><ul><li><a href="global.html#DEFAULTS">DEFAULTS</a></li><li><a href="global.html#GATE">GATE</a></li><li><a href="global.html#GATE_METRICS">GATE_METRICS</a></li><li><a href="global.html#RESERVED_METRICS">RESERVED_METRICS</a></li><li><a href="global.html#buildCompare">buildCompare</a></li><li><a href="global.html#buildReport">buildReport</a></li><li><a href="global.html#capture">capture</a></li><li><a href="global.html#collectSecrets">collectSecrets</a></li><li><a href="global.html#cpuOf">cpuOf</a></li><li><a href="global.html#diffCapture">diffCapture</a></li><li><a href="global.html#ensureBins">ensureBins</a></li><li><a href="global.html#failStat">failStat</a></li><li><a href="global.html#failedChecks">failedChecks</a></li><li><a href="global.html#gateTriggered">gateTriggered</a></li><li><a href="global.html#genSessionMasker">genSessionMasker</a></li><li><a href="global.html#k6Version">k6Version</a></li><li><a href="global.html#listSnapErrors">listSnapErrors</a></li><li><a href="global.html#loadLevel">loadLevel</a></li><li><a href="global.html#locateK6Script">locateK6Script</a></li><li><a href="global.html#maskDeep">maskDeep</a></li><li><a href="global.html#maskFile">maskFile</a></li><li><a href="global.html#maskSecrets">maskSecrets</a></li><li><a href="global.html#maskUrlDef">maskUrlDef</a></li><li><a href="global.html#namesOf">namesOf</a></li><li><a href="global.html#normOpt">normOpt</a></li><li><a href="global.html#pidOfPort">pidOfPort</a></li><li><a href="global.html#procStat">procStat</a></li><li><a href="global.html#ratio">ratio</a></li><li><a href="global.html#readKey">readKey</a></li><li><a href="global.html#releaseAll">releaseAll</a></li><li><a href="global.html#runK6">runK6</a></li><li><a href="global.html#savePending">savePending</a></li><li><a href="global.html#snapProcs">snapProcs</a></li><li><a href="global.html#startSampler">startSampler</a></li><li><a href="global.html#summarizeScenario">summarizeScenario</a></li><li><a href="global.html#timersOf">timersOf</a></li><li><a href="global.html#validateScenario">validateScenario</a></li></ul>
     
 </nav>
 
@@ -52,6 +52,10 @@
 //   並加標頭 X-Cap-Id 供對應(opt.interceptXhrBody 為 false 時不攔截; 跨來源之請求加標頭會觸發預檢, 須伺服器允許該標頭)
 import fs from 'node:fs'
 import { dirname } from 'node:path'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
+import delay from 'wsemi/src/delay.mjs'
+import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
+import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 import wpw from 'w-playwright'
 
 
@@ -81,8 +85,9 @@ export function maskUrlDef(u) {
  * @returns {Object} 回傳{nBase,nNow,added,removed}
  */
 export function diffCapture(reqsBase, reqs, opt = {}) {
-    const keyOfReq = opt.keyOf || ((r) => r.func || r.path)
-    const skip = opt.skip || (() => false)
+    const rd = getOptReader('w-scan-stress diffCapture', opt)
+    const keyOfReq = rd.read('keyOf') || ((r) => r.func || r.path)
+    const skip = rd.read('skip') || (() => false)
     const keyOf = (r) => `${String(r.stage).split('_')[0]} | ${keyOfReq(r)}`
     const sb = new Set(reqsBase.filter((r) => !skip(r)).map(keyOf))
     const sn = new Set(reqs.filter((r) => !skip(r)).map(keyOf))
@@ -107,14 +112,14 @@ export function diffCapture(reqsBase, reqs, opt = {}) {
  * 離線時以環境變數PLAYWRIGHT_BROWSERS_PATH指向預先複製之受管瀏覽器資料夾(須在載入本模組前設定)
  *
  * @param {String} fpOut 輸入擷取結果(JSON)之輸出路徑字串，內容為{time,url,nStatic,failedSteps,reqs}
- * @param {Object} opt 輸入設定物件
- * @param {String} opt.url 輸入網頁網址字串，必填
+ * @param {Object} opt 輸入設定物件，須為一般物件(只讀自有屬性)
+ * @param {String|URL} opt.url 輸入網頁網址字串或URL物件，必填
  * @param {Array} [opt.steps] 輸入步驟陣列，每步{name,run,waitMs}，run傳入{page,context,url}，執行完等待waitMs毫秒，預設[{name:'entry',run:開啟opt.url,waitMs:10000}]
  * @param {Function} [opt.prepare] 輸入開始前之準備函數，傳入{page,context,url}(如寫入登入狀態)
  * @param {Array} [opt.origins] 輸入記錄之來源陣列，預設[opt.url之來源]
  * @param {Function} [opt.classify] 輸入請求之服務分類函數，傳入{url,resourceType}，回傳服務鍵名、'static'(只計數)或''(不記錄)，預設XHR與fetch為'api'
  * @param {Function} [opt.decode] 輸入請求之解讀函數，傳入{method,url,reqBody,resBody,resHeaders,status}，回傳併入紀錄之欄位物件(如{func,args,rows})，不得回傳登入狀態之值
- * @param {Function} [opt.maskUrl] 輸入網址之遮蔽函數，傳入網址物件回傳紀錄之路徑字串，預設maskUrlDef
+ * @param {Function} [opt.maskUrl] 輸入網址之遮蔽函數，傳入網址物件回傳紀錄之路徑字串，預設maskUrlDef；給了而非函數即拒絕
  * @param {Boolean} [opt.interceptXhrBody=true] 輸入是否攔截XMLHttpRequest之二進位本體布林值
  * @param {String} [opt.fpBase=''] 輸入上次之擷取結果路徑字串，給予則比對各階段之請求
  * @param {Object} [opt.diff] 輸入比對之設定物件，同diffCapture之opt
@@ -126,36 +131,52 @@ export function diffCapture(reqsBase, reqs, opt = {}) {
  * @returns {Promise} 回傳Promise，resolve回傳{fpOut,nReqs,nStatic,failedSteps,diff}，failedSteps為失敗步驟之階段名稱陣列，diff為與上次之比對(未給opt.fpBase則為null)，reject回傳錯誤；預設啟動瀏覽器失敗時為w-playwright之錯誤(帶code，如E_BROWSER_MISSING、E_ENV、E_LOGON_GUARD、E_LAUNCH)
  */
 async function capture(fpOut, opt = {}) {
-    const url = String(opt.url || '')
-    if (!url) throw new Error('須給網頁網址(opt.url)')
-    const origins = opt.origins || [new URL(url).origin]
-    const steps = opt.steps || [{ name: 'entry', run: ({ page }) => page.goto(url, { waitUntil: 'domcontentloaded' }), waitMs: 10000 }]
-    const classify = opt.classify || (({ resourceType }) => (resourceType === 'xhr' || resourceType === 'fetch') ? 'api' : 'static')
-    const maskUrl = opt.maskUrl || maskUrlDef
-    const intercept = opt.interceptXhrBody !== false
+    //opt 經 getOptReader: undefined、null 視為未給; 只讀自有屬性, 每鍵只讀一次
+    const rd = getOptReader('w-scan-stress capture', opt)
+    if (rd.opt === 'invalid' || rd.opt === 'unreadable') throw new Error('opt 須為一般物件')
+    const urlIn = rd.read('url')
+    const url = urlIn instanceof URL ? urlIn.href : urlIn
+    if (typeof url !== 'string' || !url) throw new Error('須給網頁網址(opt.url)')
+    //網址遮蔽函數給了而無效或讀取拋錯即拒絕(改用預設之遮蔽可能把使用方欲遮之值寫入結果)
+    if (rd.status('maskUrl') === 'unreadable') throw new Error('opt.maskUrl 讀取失敗')
+    const maskUrlIn = rd.read('maskUrl')
+    if (maskUrlIn !== undefined &amp;&amp; maskUrlIn !== null &amp;&amp; typeof maskUrlIn !== 'function') throw new Error('opt.maskUrl 須為函數')
+    const maskUrl = maskUrlIn || maskUrlDef
+    const origins = rd.read('origins') || [new URL(url).origin]
+    const steps = rd.read('steps') || [{ name: 'entry', run: ({ page }) => page.goto(url, { waitUntil: 'domcontentloaded' }), waitMs: 10000 }]
+    const classify = rd.read('classify') || (({ resourceType }) => (resourceType === 'xhr' || resourceType === 'fetch') ? 'api' : 'static')
+    const intercept = rd.read('interceptXhrBody') !== false
+    const prepare = rd.read('prepare')
+    const decode = rd.read('decode')
+    const launchBrowser = rd.read('launchBrowser')
+    const viewport = rd.read('viewport') || { width: 1600, height: 900 }
+    const fpBase = rd.read('fpBase')
+    const diffOpt = rd.read('diff')
 
     let browser
-    if (typeof opt.launchBrowser === 'function') {
-        browser = await opt.launchBrowser()
+    if (typeof launchBrowser === 'function') {
+        browser = await launchBrowser.call(opt)
     }
     else {
-        const lo = { headless: opt.headless !== false }
-        if (opt.browserChannel) lo.channel = opt.browserChannel
-        if (opt.executablePath) lo.executablePath = opt.executablePath
+        const lo = { headless: rd.read('headless') !== false }
+        const channel = rd.read('browserChannel')
+        const executablePath = rd.read('executablePath')
+        if (channel) lo.channel = channel
+        if (executablePath) lo.executablePath = executablePath
         browser = await wpw.launchChromium(lo)
     }
     const reqs = []
     const nStatic = {}
     const failedSteps = []
     try {
-        const context = await browser.newContext({ viewport: opt.viewport || { width: 1600, height: 900 } })
+        const context = await browser.newContext({ viewport })
         const page = await context.newPage()
 
         //請求本體之攔截
         const kpBody = {}
         const waitBody = async (id) => {
             for (let i = 0; i &lt; 20 &amp;&amp; !kpBody[id]; i++) {
-                await new Promise((resolve) => setTimeout(resolve, 100)) //本體由頁面非同步回傳, 最多等 2 秒
+                await delay(100) //本體由頁面非同步回傳, 最多等 2 秒
             }
         }
         if (intercept) {
@@ -193,7 +214,7 @@ async function capture(fpOut, opt = {}) {
             })
         }
 
-        if (typeof opt.prepare === 'function') await opt.prepare({ page, context, url })
+        if (typeof prepare === 'function') await prepare.call(opt, { page, context, url })
 
         let stage = ''
         const t0 = Date.now()
@@ -232,12 +253,12 @@ async function capture(fpOut, opt = {}) {
                     resBytes: resBody.length,
                     ms: tm &amp;&amp; tm.responseEnd > 0 ? Math.round(tm.responseEnd - tm.requestStart) : null,
                 }
-                if (typeof opt.decode === 'function') {
+                if (typeof decode === 'function') {
                     try {
-                        Object.assign(q, await opt.decode({ method: q.method, url: u, reqBody, resBody, resHeaders: res ? res.headers() : {}, status: q.status }) || {})
+                        Object.assign(q, await decode.call(opt, { method: q.method, url: u, reqBody, resBody, resHeaders: res ? res.headers() : {}, status: q.status }) || {})
                     }
                     catch (err) {
-                        q.decodeError = String(err.message || err)
+                        q.decodeError = getErrorMessage(err)
                     }
                 }
                 reqs.push(q)
@@ -255,7 +276,7 @@ async function capture(fpOut, opt = {}) {
             }
             catch (err) {
                 failedSteps.push(stage)
-                console.log(`步驟[${stage}]失敗: ${String(err.message).split('\n')[0]}`)
+                console.log(`步驟[${stage}]失敗: ${getErrorMessage(err).split('\n')[0]}`)
             }
             if (st.waitMs > 0) await page.waitForTimeout(st.waitMs)
         }
@@ -273,12 +294,14 @@ async function capture(fpOut, opt = {}) {
 
     //上次之結果須在寫入 fpOut 之前讀取: fpBase 與 fpOut 為同一檔案時, 先寫會覆寫基準而與自己比對
     let reqsBase = null
-    if (opt.fpBase &amp;&amp; fs.existsSync(opt.fpBase)) {
-        try {
-            reqsBase = JSON.parse(fs.readFileSync(opt.fpBase, 'utf8')).reqs || []
+    if (fpBase &amp;&amp; fs.existsSync(fpBase)) {
+        const r = fsReadJson(fpBase)
+        const base = r.success
+        if (base) {
+            reqsBase = base.reqs || []
         }
-        catch (err) {
-            console.log(`無法讀取上次之擷取結果(${opt.fpBase}), 不比對: ${String(err.message).split('\n')[0]}`)
+        else {
+            console.log(`無法讀取上次之擷取結果(${fpBase}), 不比對: ${getErrorMessage(r.error || '內容為空').split('\n')[0]}`)
         }
     }
 
@@ -289,7 +312,7 @@ async function capture(fpOut, opt = {}) {
 
     let diff = null
     if (reqsBase) {
-        diff = diffCapture(reqsBase, reqs, opt.diff)
+        diff = diffCapture(reqsBase, reqs, diffOpt)
         console.log(`與上次比對(各階段之請求): 上次 ${diff.nBase} 項, 本次 ${diff.nNow} 項${diff.added.length || diff.removed.length ? '' : ', 一致'}`)
         for (const k of diff.added) console.log('  + 新增: ' + k)
         for (const k of diff.removed) console.log('  - 移除: ' + k)
@@ -313,7 +336,7 @@ export default capture
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Fri Dec 04 2026 09:42:41 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 05 2026 00:14:09 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

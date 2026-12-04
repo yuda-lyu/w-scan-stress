@@ -29,11 +29,13 @@ let body = (t) => {
 
 describe('docs: opt 鍵與文件同步', function () {
 
-    let keys = [...new Set([...(codeOf(main) + codeOf(config)).matchAll(/\bopt\.([A-Za-z0-9_]+)/g)].map((m) => m[1]))].sort()
+    //opt 經讀取函數取鍵: key('x')、rd('x', ...)、rd.read('x')、readKey(rd, 'x'); debug、funLog 由 getOptReader 讀取
+    let reKey = /\bopt\.([A-Za-z0-9_]+)|\b(?:key|rd|rd\.read|rd\.status)\('([A-Za-z0-9_]+)'|\breadKey\(rd, '([A-Za-z0-9_]+)'\)/g
+    let keys = [...new Set([...[...(codeOf(main) + codeOf(config)).matchAll(reKey)].map((m) => m[1] || m[2] || m[3]), 'debug', 'funLog'])].sort()
 
     it('主函數讀取之 opt 鍵: 皆有 README 說明與 jsdoc @param', function () {
         //規則: 至少涵蓋已知之鍵(防止擷取失效而空轉)
-        for (let k of ['buildScenario', 'getSessions', 'levels', 'gate', 'label', 'procPorts', 'k6Path', 'quiet']) {
+        for (let k of ['fdTools', 'buildScenario', 'scenario', 'getSessions', 'releaseSessions', 'fpPending', 'mode', 'levels', 'ramp', 'dur', 'gap', 'batchPerHost', 'gate', 'label', 'k6Path', 'offline', 'procPorts', 'labels', 'meta', 'quiet']) {
             assert.ok(keys.includes(k), `未擷取到 opt.${k}`)
         }
         for (let k of keys) {

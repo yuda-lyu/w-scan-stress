@@ -113,7 +113,7 @@ test()
     })
 ```
 
-> 僅支援 Windows：k6 為 Windows 版；依埠找監聽之行程經 wsemi 之 `execProcessPortPidsSync`（`netstat -ano`，查無或失敗再以 `Get-NetTCPConnection` 確認，判定不依 netstat 之狀態欄），各行程之資源以 tasklist 取得。
+> 僅支援 Windows：k6 為 Windows 版；依埠找監聽之行程經 wsemi 之 `execProcessPortPidsSync`（`netstat -ano`，查無或失敗再以 `Get-NetTCPConnection` 確認，判定不依 netstat 之狀態欄），各行程之資源經 wsemi 之 `execProcessListSync` 取得（PowerShell 一次列舉全部行程）。
 
 #### 設計
 本套件不含任何特定系統之請求、登入或編碼，由使用方以依賴注入提供：
@@ -156,16 +156,19 @@ test()
 | `fpPending` | 未能釋放之 session 之存檔路徑（含 session 之值，宜置於不入版控之處），預設結果資料夾之 `sessions_pending.json`；指定之路徑無法寫入時改存結果資料夾內 |
 | `mode` | `level`（預設，逐級）或 `smoke`（1 位虛擬使用者走 1 趟） |
 | `levels` | 逐級之同時在線人數（正整數，不得重複），預設 `[10, 25, 50, 75, 100, 150, 200]` |
-| `ramp`、`dur`、`gap` | 每級之爬升時間（預設 `30s`）、持續時間（預設 `3m`），皆為 k6 之時間格式，須帶單位（如 `30s`、`3m`、`1m30s`、`500ms`；k6 將裸數字視為毫秒，故不接受）；級間休息秒數（預設 `30`） |
+| `ramp`、`dur`、`gap` | 每級之爬升時間（預設 `30s`）、持續時間（預設 `3m`），皆為 k6 之時間格式，須帶單位（如 `30s`、`3m`、`1m30s`、`500ms`；k6 將裸數字視為毫秒，故不接受）；級間休息秒數（非負數，預設 `30`；`gap × 1000` 超過計時器上限 `2147483647` 者視為未給而取 `30`） |
 | `batchPerHost` | 同一步之請求對同一主機之並行連線數，預設 `6`（同瀏覽器） |
 | `gate` | 安全閘與門檻之覆寫，鍵為 `failRate`、`appErrRate`、`p95Ms`、`timeout`、`nameP95Ms`（預設見 `src/config.mjs` 之 `GATE`） |
-| `label` | 結果資料夾之標籤，不得含路徑分隔或檔名禁用字元，預設由模式與級距組成 |
-| `k6Path` | 指定之 k6 執行檔，給予則不經 `ensureBins` 取得（不下載、不校驗） |
-| `offline` | 不連網，只用快取與 `W_BIN_MIRROR` 鏡像內已備之 k6，預設 `false`（`true` 等同環境變數 `W_BIN_OFFLINE=1`） |
+| `label` | 結果資料夾之標籤，不得含路徑分隔、檔名禁用字元或控制字元，尾端不得為點或空白，至多 100 字元，預設由模式與級距組成 |
+| `k6Path` | 指定之 k6 執行檔（`.cmd`、`.bat` 不收），給予則不經 `ensureBins` 取得（不下載、不校驗）；非字串即拒絕 |
+| `offline` | 不連網，只用快取與 `W_BIN_MIRROR` 鏡像內已備之 k6，預設 `false`（`true` 等同環境變數 `W_BIN_OFFLINE=1`）；非布林值即拒絕 |
 | `procPorts` | 記錄資源之行程鍵名對埠號，例如 `{ api: 8000 }`；依埠找監聽之行程（同一埠有多個行程監聽時取 PID 最小者），於每級施壓前、後各取樣一次（本機 OS 上 netstat 漏列新起之監聽，改以 `Get-NetTCPConnection` 確認，每埠每次約 1 秒）。無人監聽該埠者，`sys.json` 為 `null`、報告資源欄為 `-`；查詢本身失敗者，`sys.json` 為 `{ "error": "<原因>" }`，並印於日誌、列於報告該級明細（壓測照常完成） |
 | `labels` | 請求分組、計時與行程之顯示名稱 |
 | `meta` | 附加於 meta.json 之使用方資訊物件，或於取得 session 與情境後產生之函數（傳入 `{ sessions, scenario }`）；不得含 session 之值 |
-| `quiet` | 不將 k6 之輸出顯示於主控台（一律寫入 k6.log），預設 `false` |
+| `quiet` | 不將 k6 之輸出顯示於主控台（一律寫入 k6.log），預設 `false`；顯示時 session 之值遮蔽為 `<鍵>` |
+| `debug`、`funLog` | `debug: true` 時，可省略之鍵（`gap` 超過上限、`quiet`、`labels`、`meta`）非預期而改用預設即輸出警告（交 `funLog(msg, { fn, reason, key })`，未給則 `console.warn`），預設 `false` |
+
+- `opt` 須為一般物件（只讀其自有屬性，每鍵只讀一次）；`undefined`、`null` 之鍵視為未給。決定施壓內容、寫入目標與執行方式之鍵（`levels`、`ramp`、`dur`、`gap`、`batchPerHost`、`gate`、`label`、`fpPending`、`procPorts`、`k6Path`、`offline`、情境與 session 之函數）給了而無效即拒絕；`quiet`、`labels`、`meta` 非預期者視為未給。`levels`、`gap`、`batchPerHost`、`gate` 之門檻與 `procPorts` 之值收數字與十進位數字字串（轉為數字使用），不收布林、`'0x10'` 等寫法。
 
 - 安全閘：連線失敗比例超過 5%、內容檢核失敗比例超過 5%，或全部請求 95% 之回應時間超過 8 秒（恰等於上限不算超過；上限設為 `0` 即零容忍），即中止該級（20 秒後開始判斷）且不再加壓；該級無有效彙總（k6 未完整結束）亦視為觸發；單一請求逾 60 秒未回應視為失敗。各分組 95% 之回應時間超過 2 秒者於報告標示，不中止。
 - 回傳 `{ fdRun, report, levels, pending }`：`levels` 為各級之 `{ vus, code, gate }`，`pending` 為未能釋放之 session。
@@ -173,7 +176,7 @@ test()
 - 參數與固定之情境於下載 k6、取 session 之前即檢查，格式有誤直接拋錯並指出欄位（含 `ramp`／`dur` 之時間格式、`procPorts` 之埠號、情境中 `check` 等欄位之型別），不會等到施壓開始才失敗。
 
 #### session 與遮蔽
-各 session 為一個物件，其值以 `{{鍵}}` 代入請求；第 i 位虛擬使用者取第 `(i - 1) % 長度` 個。含 session 之清單檔於結束時刪除；k6.log 與 meta.json 中長度 8 以上之 session 值遮蔽為 `<鍵>`。
+各 session 為一個物件，其值以 `{{鍵}}` 代入請求；第 i 位虛擬使用者取第 `(i - 1) % 長度` 個。含 session 之清單檔於結束時刪除；長度 8 以上之 session 值（含寫入清單檔、即 k6 實際讀到之值，及其 JSON 一、兩層跳脫形，如 k6 失敗請求日誌中之網址）遮蔽為 `<鍵>`：k6 之 stdout／stderr 各經 wsemi 之 `genDiagStreamMasker` 逐列遮蔽後寫入 k6.log 與主控台（跨塊之值整段遮蔽，兩串流不互相插入列中），meta.json 與 report.txt 亦遮蔽（鍵名超過 62 字元或含控制字元者以 `***` 取代）。只遮 session 之值，不依樣式另遮其他文字。summary.json 與 sys.json 為 k6 與取樣之原始結果，不另遮蔽。
 
 取得 session 後任何失敗（情境格式有誤、k6 執行失敗等）皆會呼叫 `releaseSessions`，其拋錯不會遮蓋原本的錯誤。執行中以 Ctrl+C 等方式強制終止行程時則無法釋放，且結果資料夾內的 `.manifest.json`（含 session 之值）會留存，須自行處理。
 
@@ -212,6 +215,19 @@ catch (err) {
 - 更新 k6（維護者）：`node toolg/genBinManifest.mjs`（查 k6 官方最新版 → 下載 Windows zip 與廠商公告之 checksums 檔 → 核對 sha256、大小 → 自算解出之 `k6.exe` 之校驗值 → 寫入 `bin/manifest.json`）；`--tag v2.3.0` 指定版本，`--dry` 乾跑（不寫檔，只印結果與相對現行清單之差異）。產生後跑測試，再推 GitHub 主幹即生效；包內基準清單於下次發布時更新。
 
 #### Breaking changes
+- 主控台輸出遮蔽：`quiet: false`（預設）時 k6 之 stdout／stderr 印出前先遮蔽 session 之值（原樣印出改為以列為單位遮蔽後印出）。
+- k6.log 改為寫入時即遮蔽（原寫 k6 之原始分塊、該級結束後才遮蔽）：各串流以列為單位寫入，兩串流不再於列中交錯；原作法中 stderr 插在 stdout 跨塊之值中間時，該值會被切開而留在 k6.log。report.txt 與回傳之 `report` 亦經遮蔽。
+- session 遮蔽改經 wsemi 之串流遮罩器：值之 JSON 一、兩層跳脫形亦遮蔽（原只遮原文，含引號或反斜線之值會以跳脫形留在 k6.log 與報告；遮蔽後失敗請求之型態彙整可能合併）；部分重疊之兩值整段改為 `***`；鍵名超過 62 字元或含控制字元者以 `***` 取代（原為 `<鍵>`）。遮蔽清單併入清單檔內之值（經 `toJSON`、取值函數者）。
+- `ramp`、`dur` 須為原始字串（原有 `toString` 之物件亦收）；`procPorts` 給 `false`、`0`、`''` 改為拒絕（原視為未給）；`fdTools: null` 改視為未給；`capture` 之 `maskUrl` 讀取拋錯即拒絕。
+- `opt` 之檢核改依一般物件之讀法：非一般物件（類別實例、字串等）之 `opt` 拒絕；繼承而來之屬性不讀；`getSessions`、`releaseSessions`、`buildScenario` 給 `null` 視為未給（原拋「須為函數」）。
+- 數值類參數不再收布林、`'0x10'`、`'0b11'` 等寫法（原 `levels: [true]` 當 1、`['0x10']` 當 16）；`gate` 之門檻與 `procPorts` 之值改收數字字串；`gap` 超過計時器上限改取預設 30 秒（原立即結束休息）。
+- `label` 尾端為點或空白、`'.'`、`'..'` 者改為拒絕（Windows 會自資料夾名去除尾端之點與空白）。
+- `k6Path` 非字串、`offline` 非布林值改為拒絕（原 `k6Path: 0` 等忽略、`offline: 'true'` 照常連網）；`k6Path` 為 `.cmd`、`.bat` 者於取 session 前拒絕。
+- `headers`、`body`、`check`、`bodies` 等情境欄位、`gate`、`procPorts` 與 session 元素給 `Map`、`Set` 等非物件者拒絕（原靜默當成空物件）；`labels`、`meta` 給非物件者視為未給（原字串逐字展開入 meta.json）。
+- `capture`：`url` 非字串且非 URL 物件即拒絕；`maskUrl` 給了而非函數即拒絕；`decodeError` 與步驟失敗訊息以 wsemi 之 `getErrorMessage` 取之（`undefined`、`null`、空訊息之錯誤記為空字串，一般物件記其 JSON）；基準檔損毀之訊息不帶檔案內容。
+- `ensureBins(opt)`：`opt` 非一般物件改 reject `E_ARG`（原字串被逐字展開後照常下載）。
+- 內部模組（不經主函數匯出）：`k6Version` 改為非同步（回傳 Promise）；`procStat`、`snapProcs` 之行程資源改經 wsemi 之 `execProcessListSync`（不再執行 `tasklist`）；`pidOfPort` 收數字字串。
+- 相依 `wsemi` 升至 `^1.9.102`。
 - k6 之取得改經 `ensureBins`（wsemi `fsEnsureBins`）：依 `bin/manifest.json` 以版本標籤之資產網址下載並校驗 SHA-256 與大小；不再查詢 GitHub API 之 `releases/latest`，下載結果也不再免校驗。
 - 移除 `src/download.mjs`（`ensureTool`、`ensureAllTools`、`findLatestCached`、`installVerDir`、`cmpVerDesc`）與 `config.mjs` 之 `TOOLS`；k6 之版本不再由執行當下的 latest release 決定，而由清單決定。
 - 移除選項 `fdTools`（k6 存放資料夾，原預設 `fdOut/tools`，內容為 `k6/<版本>/…`）：改為快取 `<套件根>/bin-cache/<sha256>/k6.exe`，位置由環境變數 `W_BIN_CACHE`（或 `ensureBins({ cacheDir })`）決定；`fdOut` 不再存放 k6。給了 `fdTools` 即拒絕（錯誤訊息指向 `W_BIN_CACHE` 與 `k6Path`）。原放在 `fdTools/k6/<版本>/` 之 k6 不會被沿用；內網部署請改依上節以鏡像備檔。
