@@ -1,5 +1,5 @@
 /*!
- * w-scan-stress v1.0.61
+ * w-scan-stress v1.0.62
  * (c) 2018-2021 yuda-lyu(semisphere)
  * Released under the MIT License.
  */
