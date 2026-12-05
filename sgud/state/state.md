@@ -6,9 +6,10 @@
 
 | 功能 | 狀態 | 規則帳本 | 測試檔 |
 | --- | --- | --- | --- |
-| 壓力測試主函數 `WScanStress(fdOut, opt)`(逐級施壓、安全閘、session、遮蔽、報告) | 完成(2026-12-04 第 896 項:opt 經 `getOptReader` 與 wsemi 判型;k6 輸出遮蔽後寫入 `k6.log`/主控台;子行程 windowsHide) | R01、R03、R04、R05、R06、R13、R18 | `unit-WScanStress`、`unit-WScanStressFake`、`unit-config`、`unit-scenario`、`unit-k6`、`unit-procStat`、`unit-report`、`unit-compare` |
+| 壓力測試主函數 `WScanStress(fdOut, opt)`(逐級施壓、安全閘、session、遮蔽、報告) | 完成(2026-12-05 第 909 項:`fdOut` 於讀 opt、取得 k6、取 session、建夾之前以 wsemi `chkPath` 檢;`meta.json` 改原子寫入;`opt.fpPending` 給而無效即拒。2026-12-04 第 896 項:opt 經 `getOptReader` 與 wsemi 判型;k6 輸出遮蔽後寫入 `k6.log`/主控台;子行程 windowsHide) | R19、R01、R03、R04、R05、R06、R13、R18 | `unit-WScanStress`、`unit-WScanStressFake`、`unit-config`、`unit-scenario`、`unit-k6`、`unit-procStat`、`unit-report`、`unit-compare` |
+| 報告與對照之讀檔(`src/report.mjs`、`src/compare.mjs`) | 完成(2026-12-05 第 909 項):`readSummary` 單一擁有(讀不到、非 JSON、非物件以固定訊息加 `code` 拋,不帶路徑與內容);`buildReport` 之 `fpIn` 參數檢核與 `statSync` 包裝;結果夾 `meta.json` 損毀不再拋錯、加註記列;`metrics` 非一般物件(含陣列)拒 | R19、R13 | `unit-report`、`unit-compare` |
 | **依埠找監聽行程(`procPorts` 之資源記錄)**:`src/procStat.mjs` 之 `pidOfPort`/`snapProcs`/`listSnapErrors` | 完成:經 wsemi `execProcessPortPidsSync`(netstat 查無再 `Get-NetTCPConnection`,不依狀態欄);`pidOfPort` 回 PID 數字陣列(收數字字串),失敗拋錯;行程資源經 `isPidAlive`＋一次 `execProcessListSync`(2026-12-04,原 `tasklist`);`snapProcs` 失敗記 `{ error }`,日誌/`sys.json`/報告皆列;多 PID 取最小者;每埠每次查詢約 1 秒(本機 OS) | R15、R05、R13 | `unit-procStat`、`unit-report`、`unit-WScanStress` |
-| 瀏覽器擷取 `src/capture.mjs` | 完成(不在 `dist` 內);2026-11-13 起預設啟動點經 `w-playwright` 之 `launchChromium`(`dependencies` 為 `w-playwright ^1.0.1`,已移除 `playwright`;`playwright-core` 精確 1.64.1 由其帶入);啟動失敗為帶 `code` 之固定詞彙錯誤(`E_BROWSER_MISSING` 等);不自動下載;README〈擷取〉與 jsdoc 已寫安裝/離線/守門參數/Chrome、Edge 驗證狀態 | R16 | `unit-capture`(〈實擷〉3 案需受管 headless shell:`await wpw.ensureChromium()`;〈啟動經 w-playwright(接線)〉4 案以替身不啟動瀏覽器)、`unit-pwOnly` |
+| 瀏覽器擷取 `src/capture.mjs` | 完成(不在 `dist` 內);2026-11-13 起預設啟動點經 `w-playwright` 之 `launchChromium`(`dependencies` 為 `w-playwright ^1.0.1`,已移除 `playwright`;`playwright-core` 精確 1.64.1 由其帶入);啟動失敗為帶 `code` 之固定詞彙錯誤(`E_BROWSER_MISSING` 等);不自動下載;README〈擷取〉與 jsdoc 已寫安裝/離線/守門參數/Chrome、Edge 驗證狀態。2026-12-05 第 909 項:擷取結果 `fpOut` 於啟動瀏覽器前以 `chkPath` 檢(空字串、純空白、NUL 即拒),結果改原子寫入(失敗保留舊檔、不留暫存檔) | R16、R19 | `unit-capture`(〈實擷〉3 案需受管 headless shell:`await wpw.ensureChromium()`;〈啟動經 w-playwright(接線)〉4 案以替身不啟動瀏覽器)、`unit-pwOnly` |
 | 文件與程式同步(README、jsdoc、`g.mjs`、opt 鍵) | 完成 | R12 | `unit-docs` |
 | 日期與時間字串不自寫(結果資料夾名之本機時間、`meta.time`、清單工具之查得日) | 完成(2026-12-04,第 866 項):資料夾名取自 wsemi `date2str(d)` 之年月日時分,時間無效或換算後年份超出 0000～9999 於取 k6、取 session、建夾之前拋錯;`meta.time` 同一 `Date`、查得日 `nowDay2str()`;相依 `wsemi ^1.9.98`;`src` 不匯入 dayjs,`dist` 已重產且不含 dayjs(測試工具 `test/tools/dateChild.mjs` 仍匯入 dayjs 以模擬使用端全域語系) | R17 | `unit-dateTime`(子行程 `env.TZ`,35 案) |
 | **外部執行檔 k6.exe 之存放、下載、校驗與離線**(主控之跨套件規格〈外部執行檔之存放下載校驗與離線〉) | 完成(2026-10-29):C 類、主幹模式;`bin/manifest.json` 記 k6 v2.3.0 版本標籤資產網址與校驗值;`src/ensureBins.mjs` 轉呼叫 wsemi 1.9.27 `fsEnsureBins`;`WScanStress` 經它取得 k6;已移除 `src/download.mjs`、`fdTools`、`TOOLS`;離線缺檔(`E_OFFLINE_MISSING`)訊息只列檔名與準備方法,sha256、大小、`cachePath`/`mirrorPath` 在 `err.missing[]`(wsemi 1.9.64 起,2026-11-18 測試與 README〈外部執行檔〉已跟進,套件端無包裝) | R14、R11、R09 | `unit-binManifest`、`api-ensureBins`、`unit-genBinManifest`、`unit-WScanStress`(末案:真 k6 經鏡像取得) |
@@ -16,10 +17,11 @@
 
 ## 已知缺口與待辦
 
-- 第 896 項未做(範圍外,見其報告):`fdOut` 位置參數未檢(`''` 即目前工作目錄);`meta.json` 以就地覆寫(非原子);`buildReport` 單檔與 `buildCompare` 以原生 `JSON.parse` 讀檔;`procStat.mjs` 之測試注入 `opt` 直讀;`fpPending` 尾端分隔字元經 `resolve` 後即視為檔名;session 與情境欄位判型用 `isobj`(類別實例可、`Map` 拒),是否改 `isPlainObj` 待裁示.
+- 第 909 項後仍未做(範圍外):`procStat.mjs` 之測試注入 `opt` 直讀;`fpPending` 尾端分隔字元(如 `'dir/'`)經 `resolve` 後即視為檔名;`opt.meta` 之鍵可覆蓋保留鍵(如給 `scenario: 'x'`)尚未防;`config.mjs`、`scenario.mjs` 與主函數部分訊息仍回顯值/路徑(第 909 項只處理指定站點);session 與情境欄位判型用 `isobj`(類別實例可、`Map` 拒),是否改 `isPlainObj` 待裁示。另有範圍外已知(Node 原生訊息含路徑,未包固定訊息):`fdOut` 為既有檔案(`EEXIST`;路徑中段為檔案則 `ENOTDIR`)時於取 session 前拋錯;`buildReport` 之 `statSync` 以外讀取(如 `readdirSync`)失敗時;`buildCompare` 之「彙總內無 metrics」訊息仍帶路徑(既有訊息,測試釘住).
 - `CLAUDE.md`(代理不得改)另有第 896 項後之落差:§2「`tasklist`(行程資源)」應為 wsemi `execProcessListSync`;§8 表「串流 `error` 先掛…`k6.log` 遮蔽於 `runK6` 的 `finally`」現為寫入時即遮蔽;§4 錯誤訊息表缺 `opt.k6Path 須為字串`、`opt.offline 須為布林值`、`opt 須為一般物件`、批次檔拒收;`wsemi` 版本宣告.
 - `CLAUDE.md`(本套件根,代理不得改)仍描述舊制:§1 之 `fdTools`/`src/download.mjs`/「預設自 GitHub latest release 下載」、§2 之 GitHub API 額度、§3、§4 錯誤訊息表(舊的 `[k6] 無法連網取得…`、`GitHub API <狀態碼>`)、§8 不可放寬表之行號(`src/WScanStress.mjs:185-186、210、216-227、340-358` 等已位移,`ensureAllTools`/`k6Version` 位置改變)、§9 之模組清單(含 `download.mjs`)與 `npm test` 會下載 k6、埠清單(新增 8094、8095).須由主控或使用者更新(已列入報告〈待裁示〉).
 - `CLAUDE.md` 之 §4 失敗訊息表缺 2026-12-04 新增之「系統時間無法表示為結果資料夾名之時間」(R17);§9 若列日期相依亦宜更新(代理不得改).
+- `CLAUDE.md` 之 §4 失敗訊息表另缺 2026-12-05 新增之 `invalid fdOut: …`、`invalid opt.fpPending: …`、`invalid fpOut: …`、`無法寫入 meta.json: <錯誤碼>`、`無法讀取 fpIn 指定之結果: <錯誤碼>`、`無法解析 <參數> 指定之彙總: 非合法之 JSON`;§8 不可放寬表之 `src/WScanStress.mjs` 行號已再位移(代理不得改).
 - 實跑所需之 k6 取自快取:新複製之 repo 須於可連網環境執行一次 `ensureBins()` 暖 `bin-cache/`(見 experience);否則 `unit-WScanStress` 之實跑與「經鏡像取得」案略過(印出提示).
 - 清單對真實廠商檔之正確性:測試不連網,故只由 `toolg/genBinManifest.mjs`(產生時核對廠商 checksums)與首次真實使用(2026-10-29 實測)保證;`bin/manifest.json` 之校驗值不在測試中硬編(避免指紋測試).
 - wsemi 尚未實作項(規格 §6 E4):鏡像 `manifest-last.json` 退路、雜湊不符重取主幹清單、檔案組(本套件不需).主幹清單取不到時現行為直接用包內基準清單.
@@ -32,6 +34,7 @@
 
 ## 最近一次驗證
 
+- 2026-12-05(第 909 項:ds909w 實作、sn909a 審計修正;必須路徑參數 `fdOut`/`fpPending`/`fpOut`、`meta.json` 原子寫入、JSON 讀檔與 `meta.json` 損毀容忍;`wsemi ^1.9.103`):修前紅 14 案(改前 `src` 重驗;T2 正向對照修前綠);審計另修 `finally` 內 `meta.json` 更新缺 `try/catch` 之回歸(新增 2 案對 ds909w 之 `src` 紅);全套 263 通過、0 失敗、0 略過(含真 k6 實跑);變異 28 項全數由斷言轉紅並還原;eslint(`src test g.mjs` 33 檔)0 error,與 `HEAD` 版同;jsdoc(輸出至 `tmp/`)exit 0;自有套件界線掃描必修 0;未跑 UMD 打包(`dist` 由發布流程重產);未 commit(版本未改).
 - 2026-12-04(ss896,第 896 項:k6 輸出遮蔽、opt 判型、自寫改 wsemi;`wsemi ^1.9.102`):修前紅 32 案;全套 247 通過、0 失敗、0 略過(含真 k6 實跑);變異 49 項殺 48、1 項等價(`pidOfPort` 傳原值,wsemi 自行轉換);eslint、jsdoc、UMD 打包(輸出至 `tmp/`)通過;真 k6 探測:修前主控台 4 處印出 session 值,修後 0;外審 sol(high)14 條,屬實並修 8、已修於送審後 1、不採 5.未發布(版本未改).
 - 2026-12-04(ss866,結果資料夾時間改 wsemi `date2str`,第 866 項):`wsemi` 1.9.98;改前全套 185 通過(升版後須先修假時鐘:1.9.98 之 `nowDay2str` 改以 `Date.now()` 取現在);改後全套 202 通過、0 失敗、0 略過;eslint 與 jsdoc 通過;外審(sol 額度用盡,遞補 neon)6 條:5 條屬實已處置、1 條不採;改前原始碼跑最終版 `unit-dateTime` 紅 11 案;變異 14 項全被抓(2 項等價存活);新舊對拍 419 時區、1972-02 至 2100 之現代時刻 0 差;`npm pack` 裝入乾淨目錄(解析守門、移除 dayjs)驗兩入口通過.未發布(版本未改).
 

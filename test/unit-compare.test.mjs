@@ -116,4 +116,44 @@ describe('compare: buildCompare', function () {
         assert.equal(buildCompare(fpA, fpA, 'x'), buildCompare(fpA, fpA))
     })
 
+    it('非 JSON 彙總: 固定訊息指名參數, 不帶檔案內容', function () {
+        let fpBad = path.join(fd, 'secret.json')
+        fs.writeFileSync(fpBad, 'SECRETMARK{', 'utf8')
+        let err = null
+        try {
+            buildCompare(fpA, fpBad)
+        }
+        catch (e) {
+            err = e
+        }
+        //規則: 讀不到或非合法 JSON 者以固定訊息拋錯, 指名參數名 fpB, 不帶路徑與檔案內容(規範 V20)
+        assert.ok(err, 'should throw')
+        assert.equal(err.message, '無法解析 fpB 指定之彙總: 非合法之 JSON')
+    })
+
+    it('null、不存在、metrics 為陣列、路徑為空字串', function () {
+        let fpNull = path.join(fd, 'null.json')
+        fs.writeFileSync(fpNull, 'null', 'utf8')
+        //規則: 內容非物件(含 null)即拒
+        assert.throws(() => buildCompare(fpA, fpNull), { message: 'fpB 指定之彙總內容非物件(非 k6 之 summary.json?)' })
+        let fpNo = path.join(fd, 'no-such.json')
+        let e = null
+        try {
+            buildCompare(fpA, fpNo)
+        }
+        catch (x) {
+            e = x
+        }
+        //規則: 不存在者以固定訊息加錯誤碼拋錯(code 保留), 指名參數, 不帶路徑
+        assert.ok(e && e.code === 'ENOENT', String(e))
+        assert.equal(e.message, '無法讀取 fpB 指定之彙總: ENOENT')
+        let fpArr = path.join(fd, 'arr.json')
+        fs.writeFileSync(fpArr, JSON.stringify({ metrics: [] }), 'utf8')
+        //規則: metrics 非一般物件(陣列亦拒), 既有訊息原文不動
+        assert.throws(() => buildCompare(fpA, fpArr), /彙總內無 metrics/)
+        //規則: 路徑參數無效即拒(不帶值)
+        assert.throws(() => buildCompare('', fpB), /invalid fpA: must be a non-empty string/)
+        assert.throws(() => buildCompare(fpA, ''), /invalid fpB: must be a non-empty string/)
+    })
+
 })

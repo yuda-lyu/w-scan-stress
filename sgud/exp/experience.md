@@ -4,6 +4,7 @@
 
 ## 測試與執行
 
+- **`finally` 內改用「回結果物件」之寫入器時,不可因它不拋錯而拿掉 `try/catch`**(2026-12-05):引數位置之 `JSON.stringify(maskDeep(…))` 仍同步拋錯(使用方之 `meta` 值含 BigInt、`toJSON` 拋錯,或於 `releaseSessions` 內才改變),拋出 `finally` 即整輪壓測結果遺失並蓋掉原始錯誤;全套與寫入失敗之測試皆綠(測不到).驗法:`unit-WScanStressFake` 之「更新時序列化拋錯」「不遮蓋原始錯誤」兩案.
 - **參數檢查類測試須帶「不存在之 k6Path」**(2026-10-18;2026-10-29 起不再下載,但仍有效):`WScanStress` 在參數檢核通過後會取得 k6 並真的施壓.第一版〈其餘參數格式有誤〉測試未帶 `k6Path`,`batchPerHost: 0` 被 `||` 當成未給而放行,於是測試下載 k6 並以預設級距(10 人,爬升 30s＋持續 3m)跑了 3.5 分鐘(情境僅 sleep,無任何網路流量).現所有〈拒收〉案皆帶 `k6Path: <不存在>`,漏檢核時以「指定之 k6 不存在」立即失敗.預設值判斷須用 `??` 而非 `||`,否則 0 被吞成預設而逃過檢核(`src/config.mjs` 之 `batchPerHost`、`gap`).
 - **k6 取得(2026-10-29 改)**:測試不再下載 k6(測試不得連外網).`unit-WScanStress` 之實跑所需之 k6 依序取 `K6_PATH` → `PATH` 內之 `k6.exe` → 清單所載者已在快取/`W_BIN_MIRROR` 者(`test/tools/findK6.mjs`,經 `ensureBins({ offline: true })` 校驗);皆無則實跑略過並印提示.新複製之 repo 或換了 k6 版本後(`bin/manifest.json` 更新),須於可連網環境執行一次 `ensureBins()`(例:寫 `tmp/warm.mjs` import `src/ensureBins.mjs` 呼叫)暖快取 `bin-cache/`(不入 git/npm 包).2026-10-29 實測首次使用 4.7 秒(主幹清單 404 → 退基準清單 → 下載 30MB zip → 解出 → 校驗).
 - `quiet-run` 以 cmd 執行指令,`node_modules/.bin/mocha` 這類路徑會被 cmd 當成內部指令而失敗,改用 `npx mocha …`(或 `node node_modules/mocha/bin/mocha.js …`).單檔跑法:`npx mocha --no-parallel test/unit-k6.test.mjs --timeout 180000`.eslint 同理用 `npx eslint src test g.mjs --ext .mjs`.

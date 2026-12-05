@@ -1,9 +1,10 @@
 // 對照:比較兩次 k6 之彙總(summary.json), 輸出前後對照之文字(改善倍數、門檻由 ✗ 轉 ✓ 之項目);
 // 分組與計時皆取自兩次之彙總本身; 兩次須為相同參數(相同在線人數、持續時間、情境)才可直接對照
-import fs from 'node:fs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
+import chkPath from 'wsemi/src/chkPath.mjs'
+import isobj from 'wsemi/src/isobj.mjs'
 import { GATE_METRICS } from './config.mjs'
-import { namesOf, timersOf } from './report.mjs'
+import { namesOf, timersOf, readSummary } from './report.mjs'
 
 
 const g = (m, k, s) => (m[k] && m[k].values) ? m[k].values[s] : null
@@ -33,8 +34,8 @@ export function ratio(a, b, lower = true) {
 /**
  * 比較兩次結果
  *
- * @param {String} fpA 輸入前次summary.json路徑字串
- * @param {String} fpB 輸入後次summary.json路徑字串
+ * @param {String} fpA 輸入前次summary.json路徑字串；非字串、空字串或含NUL者即拒(invalid fpA: …)；讀不到(保留系統錯誤碼code)、非合法JSON、非一般物件者以固定訊息拋錯(不帶路徑與檔案內容)；metrics非一般物件(含陣列)者拋「彙總內無 metrics…」
+ * @param {String} fpB 輸入後次summary.json路徑字串；同上(訊息指名fpB)
  * @param {Object} [opt={}] 輸入設定物件，undefined、null或非一般物件視為未給
  * @param {String} [opt.labA='前'] 輸入前次之標籤字串
  * @param {String} [opt.labB='後'] 輸入後次之標籤字串
@@ -46,9 +47,14 @@ export function buildCompare(fpA, fpB, opt = {}) {
     const labA = rd.read('labA') || '前'
     const labB = rd.read('labB') || '後'
     const labels = rd.read('labels') || {}
-    const [A, B] = [fpA, fpB].map((fp) => {
-        const m = JSON.parse(fs.readFileSync(fp, 'utf8')).metrics
-        if (!m || typeof m !== 'object') throw new Error(`彙總內無 metrics(非 k6 之 summary.json?):${fp}`)
+    const msgA = chkPath(fpA, 'fpA')
+    if (msgA) throw new Error(msgA)
+    const msgB = chkPath(fpB, 'fpB')
+    if (msgB) throw new Error(msgB)
+    const [A, B] = [[fpA, 'fpA'], [fpB, 'fpB']].map(([fp, name]) => {
+        const m = readSummary(fp, name).metrics
+        //metrics 須為一般物件(陣列亦拒, 與 k6.mjs 之 gateTriggered 同判準); 既有訊息原文不動
+        if (!isobj(m)) throw new Error(`彙總內無 metrics(非 k6 之 summary.json?):${fp}`)
         return m
     })
     const out = []

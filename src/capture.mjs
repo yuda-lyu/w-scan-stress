@@ -4,12 +4,14 @@
 // 請求本體: 網頁以 XMLHttpRequest 送出 Blob 或 ArrayBuffer 時, playwright 之 postDataBuffer 取不到, 故於頁面內攔截 XMLHttpRequest.send 讀出本體回傳,
 //   並加標頭 X-Cap-Id 供對應(opt.interceptXhrBody 為 false 時不攔截; 跨來源之請求加標頭會觸發預檢, 須伺服器允許該標頭)
 import fs from 'node:fs'
-import { dirname } from 'node:path'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
+import chkPath from 'wsemi/src/chkPath.mjs'
 import delay from 'wsemi/src/delay.mjs'
 import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
 import fsReadJson from 'wsemi/src/fsReadJson.mjs'
+import fsWriteTextAtomic from 'wsemi/src/fsWriteTextAtomic.mjs'
 import wpw from 'w-playwright'
+import { writeError } from './scenario.mjs'
 
 
 /**
@@ -64,7 +66,7 @@ export function diffCapture(reqsBase, reqs, opt = {}) {
  * 內網或無法下載受管瀏覽器時，以opt.browserChannel使用本機已安裝之Chrome('chrome')或Edge('msedge')(須自行安裝；w-playwright已驗之版本見其README〈驗證狀態〉，未列者不視為已證)，或以opt.executablePath指定瀏覽器；
  * 離線時以環境變數PLAYWRIGHT_BROWSERS_PATH指向預先複製之受管瀏覽器資料夾(須在載入本模組前設定)
  *
- * @param {String} fpOut 輸入擷取結果(JSON)之輸出路徑字串，內容為{time,url,nStatic,failedSteps,reqs}
+ * @param {String} fpOut 輸入擷取結果(JSON)之輸出路徑字串，內容為{time,url,nStatic,failedSteps,reqs}；非字串、空字串、純空白或含NUL者於啟動瀏覽器前reject(結果以原子寫入，寫入失敗保留舊檔且不留暫存檔)
  * @param {Object} opt 輸入設定物件，須為一般物件(只讀自有屬性)
  * @param {String|URL} opt.url 輸入網頁網址字串或URL物件，必填
  * @param {Array} [opt.steps] 輸入步驟陣列，每步{name,run,waitMs}，run傳入{page,context,url}，執行完等待waitMs毫秒，預設[{name:'entry',run:開啟opt.url,waitMs:10000}]
@@ -84,6 +86,9 @@ export function diffCapture(reqsBase, reqs, opt = {}) {
  * @returns {Promise} 回傳Promise，resolve回傳{fpOut,nReqs,nStatic,failedSteps,diff}，failedSteps為失敗步驟之階段名稱陣列，diff為與上次之比對(未給opt.fpBase則為null)，reject回傳錯誤；預設啟動瀏覽器失敗時為w-playwright之錯誤(帶code，如E_BROWSER_MISSING、E_ENV、E_LOGON_GUARD、E_LAUNCH)
  */
 async function capture(fpOut, opt = {}) {
+    //必須參數 fpOut 為寫入目標: 無效即拒(非字串、空字串、純空白、含 NUL), 先於啟動瀏覽器
+    const msgFpOut = chkPath(fpOut, 'fpOut', { nonBlank: true })
+    if (msgFpOut) throw new Error(msgFpOut)
     //opt 經 getOptReader: undefined、null 視為未給; 只讀自有屬性, 每鍵只讀一次
     const rd = getOptReader('w-scan-stress capture', opt)
     if (rd.opt === 'invalid' || rd.opt === 'unreadable') throw new Error('opt 須為一般物件')
@@ -259,8 +264,9 @@ async function capture(fpOut, opt = {}) {
     }
 
     reqs.sort((a, b) => a.t - b.t)
-    fs.mkdirSync(dirname(fpOut), { recursive: true })
-    fs.writeFileSync(fpOut, JSON.stringify({ time: new Date().toISOString(), url: maskUrl(new URL(url)), nStatic, failedSteps, reqs }, null, 1), 'utf8')
+    //擷取結果原子寫入(先寫同夾暫存檔再改名取代): fpBase 與 fpOut 為同一檔時, 寫到一半失敗不致同時失去基準與本次結果
+    const w = fsWriteTextAtomic(fpOut, JSON.stringify({ time: new Date().toISOString(), url: maskUrl(new URL(url)), nStatic, failedSteps, reqs }, null, 1))
+    if (w.error) throw writeError('擷取結果(fpOut)', w.error)
     console.log(`擷取 ${reqs.length} 個請求(不含只計數者), 已存 ${fpOut}${failedSteps.length ? `; 失敗之步驟: ${failedSteps.join('、')}` : ''}`)
 
     let diff = null

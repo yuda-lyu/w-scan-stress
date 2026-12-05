@@ -123,11 +123,16 @@ describe('config: normOpt', function () {
         assert.throws(() => normOpt({ label: 'x'.repeat(101) }), /opt\.label 不得超過 100 字元/)
     })
 
-    it('fpPending: 須為字串', function () {
-        //規則: fpPending 給了則須為字串
-        for (let v of [5, {}, [], true]) {
-            assert.throws(() => normOpt({ fpPending: v }), /opt\.fpPending 須為字串/, JSON.stringify(v))
+    it('fpPending: 給了而無效即拒(非字串、空字串、純空白、含 NUL)', function () {
+        //規則: fpPending 為寫入目標, 非字串、空字串即拒(dspec §11;V19、V20, 不帶值)
+        for (let v of [5, {}, [], true, '']) {
+            assert.throws(() => normOpt({ fpPending: v }), /invalid opt\.fpPending: must be a non-empty string/, JSON.stringify(v))
         }
+        //規則: 純空白(含全形空白)與含 NUL 者拒
+        assert.throws(() => normOpt({ fpPending: '   ' }), /invalid opt\.fpPending: must be a non-blank string/)
+        assert.throws(() => normOpt({ fpPending: '　' }), /invalid opt\.fpPending: must be a non-blank string/)
+        assert.throws(() => normOpt({ fpPending: 'a\0b' }), /invalid opt\.fpPending: must not contain a NUL character/)
+        //規則: 有效路徑與 null/undefined(視為未給)照常
         normOpt({ fpPending: './x/p.json' })
         normOpt({ fpPending: undefined })
         normOpt({ fpPending: null })

@@ -1,6 +1,6 @@
 {
   "name": "w-scan-stress",
-  "version": "1.0.60",
+  "version": "1.0.61",
   "main": "dist/w-scan-stress.umd.js",
   "dependencies": {
     "w-playwright": "^1.0.9",

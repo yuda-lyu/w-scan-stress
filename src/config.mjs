@@ -140,7 +140,11 @@ export function normOpt(opt, rd = getOptReader('w-scan-stress', opt)) {
     if (label.length > 100) throw new Error(`opt.label 不得超過 100 字元(結果資料夾之路徑長度有上限):${label.length} 字元`)
 
     const fpPending = readKey(rd, 'fpPending')
-    if (fpPending !== undefined && fpPending !== null && typeof fpPending !== 'string') throw new Error(`opt.fpPending 須為字串:${fpPending}`)
+    if (fpPending !== undefined && fpPending !== null) {
+        //寫入目標: 非字串、空字串、純空白、含 NUL 即拒(wsemi chkPath, 訊息不帶值; dspec §11)
+        const msgFpPending = chkPath(fpPending, 'opt.fpPending', { nonBlank: true })
+        if (msgFpPending) throw new Error(msgFpPending)
+    }
 
     const procIn = readKey(rd, 'procPorts') ?? {}
     if (!isobj(procIn)) throw new Error('opt.procPorts 須為物件(行程鍵名對埠號)')

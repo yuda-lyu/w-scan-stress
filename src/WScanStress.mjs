@@ -16,13 +16,14 @@ import { join, resolve } from 'node:path'
 import date2str from 'wsemi/src/date2str.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
+import chkPath from 'wsemi/src/chkPath.mjs'
 import delay from 'wsemi/src/delay.mjs'
 import fsWriteTextAtomic from 'wsemi/src/fsWriteTextAtomic.mjs'
 import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
 import getClearPathName from 'wsemi/src/getClearPathName.mjs'
 import { normOpt, readKey } from './config.mjs'
 import ensureBins from './ensureBins.mjs'
-import { validateScenario, summarizeScenario, collectSecrets, maskSecrets, maskDeep, maskFile, releaseAll } from './scenario.mjs'
+import { validateScenario, summarizeScenario, collectSecrets, maskSecrets, maskDeep, maskFile, releaseAll, writeError } from './scenario.mjs'
 import { locateK6Script, k6Version, runK6, gateTriggered } from './k6.mjs'
 import { snapProcs, listSnapErrors, startSampler } from './procStat.mjs'
 import { buildReport } from './report.mjs'
@@ -73,13 +74,13 @@ const savePending = (pending, fps, log) => {
  * k6：k6.exe不含於npm包，首次使用時經ensureBins依bin/manifest.json取得並校驗(SHA-256與大小)：先查快取，再查環境變數W_BIN_MIRROR之鏡像，最後自k6官方發布(版本標籤之資產網址)下載；本套件為主幹模式，執行時先取GitHub主幹之最新清單，取不到時用包內基準清單。快取預設為套件根之bin-cache/，可由W_BIN_CACHE改位置；以opt.offline(或W_BIN_OFFLINE=1)不連網，或以opt.k6Path指定執行檔而不取得。詳見README〈外部執行檔〉。k6腳本不引用網路上之函式庫
  *
  * @class
- * @param {String} fdOut 輸入輸出資料夾路徑字串，每次執行於其下建立<時間>_<標籤>之結果資料夾(同名已存在者再加_2等序號)，<時間>為本機時間YYYY-MM-DD_HHmm(取自wsemi之date2str之年月日時分：偏移含秒之歷史地方平時取最接近之整分後換算，故可能與主機時鐘差1分鐘)，meta.json之time預設為同一時刻之UTC(ISO 8601)；系統時間無效，或換算後之本機年份超出0000~9999時，於取得k6、取session與建立結果資料夾之前reject
+ * @param {String} fdOut 輸入輸出資料夾路徑字串，每次執行於其下建立<時間>_<標籤>之結果資料夾(同名已存在者再加_2等序號)，<時間>為本機時間YYYY-MM-DD_HHmm(取自wsemi之date2str之年月日時分：偏移含秒之歷史地方平時取最接近之整分後換算，故可能與主機時鐘差1分鐘)，meta.json之time預設為同一時刻之UTC(ISO 8601)；系統時間無效，或換算後之本機年份超出0000~9999時，於取得k6、取session與建立結果資料夾之前reject；非字串、空字串、純空白(含全形空白)或含NUL字元者於讀opt、取得k6、取session與建立資料夾之前reject(要寫目前工作目錄須明給'.')
  * @param {Object} opt 輸入設定物件
  * @param {Function} [opt.buildScenario] 輸入產生情境之函數，傳入{sessions,nVus}，回傳情境物件(或其Promise)，與opt.scenario擇一給予
  * @param {Object} [opt.scenario] 輸入情境物件，與opt.buildScenario擇一給予
  * @param {Function} [opt.getSessions] 輸入取得session之函數，傳入虛擬使用者數n，回傳n個session物件之陣列(或其Promise)，各session之字串值以{{鍵}}代入請求，預設不使用session
  * @param {Function} [opt.releaseSessions] 輸入釋放session之函數，傳入session陣列，回傳未能釋放者之陣列(或其Promise，全部釋放則為空陣列)，未能釋放者存於opt.fpPending；拋錯或回傳非陣列(含未回傳值)時視為全部未能釋放
- * @param {String} [opt.fpPending=''] 輸入未能釋放之session之存檔路徑字串(含session之值，宜置於不入版控之處)，預設結果資料夾之sessions_pending.json；指定之路徑無法寫入時改存結果資料夾之sessions_pending.json
+ * @param {String} [opt.fpPending] 輸入未能釋放之session之存檔路徑字串(含session之值，宜置於不入版控之處)，預設結果資料夾之sessions_pending.json；非字串、空字串、純空白或含NUL者即拒，指定之路徑無法寫入時改存結果資料夾之sessions_pending.json
  * @param {String} [opt.mode='level'] 輸入模式字串，'level'為逐級，'smoke'為1位虛擬使用者走1趟(驗證情境與系統一致)
  * @param {Array} [opt.levels=[10,25,50,75,100,150,200]] 輸入逐級之同時在線人數陣列
  * @param {String} [opt.ramp='30s'] 輸入每級之爬升時間字串(k6之時間格式，如30s、3m、1m30s)
@@ -195,6 +196,10 @@ const savePending = (pending, fps, log) => {
 async function WScanStress(fdOut, opt = {}) {
     const log = (m) => console.log(m)
 
+    //必須參數 fdOut 為寫入目標: 非字串、空字串、純空白、含 NUL 即拒, 先於讀 opt、取得 k6、取 session、建立資料夾
+    const msgFdOut = chkPath(fdOut, 'fdOut', { nonBlank: true })
+    if (msgFdOut) throw new Error(msgFdOut)
+
     //0) opt, 固定之情境先檢查格式(不下載 k6、不取 session)
     //opt 經 getOptReader: undefined、null 視為未給; 只讀自有屬性, 每鍵只讀一次(檢核之值即使用之值)
     const rd = getOptReader('w-scan-stress WScanStress', opt)
@@ -295,6 +300,10 @@ async function WScanStress(fdOut, opt = {}) {
     const rLevels = []
     let pending = []
     let meta = null
+    //meta.json 原子寫入(wsemi fsWriteTextAtomic: 同夾暫存檔後改名取代), 中途中止不留半份; 回 null 或失敗原因(成敗以 error 判, 不以訊息是否為空判)
+    const writeMeta = () => fsWriteTextAtomic(fpMeta, JSON.stringify(maskDeep(meta, secrets), null, 2)).error ?? null
+    //reasonOf, 由wsemi寫入結果之error取原因(字串原文或錯誤碼, 不帶路徑)
+    const reasonOf = (e) => (typeof e === 'string' ? e : (e && e.code ? e.code : '寫入失敗'))
     try {
         //遮蔽清單於 try 內取得(session 取值拋錯亦須釋放)
         secrets = collectSecrets(sessions)
@@ -325,7 +334,8 @@ async function WScanStress(fdOut, opt = {}) {
             machine: { cpu: os.cpus()[0].model, cores: os.cpus().length, memGb: Math.round(os.totalmem() / 1024 / 1024 / 1024), os: `${os.type()} ${os.release()}` },
             ...(isobj(metaUser) ? metaUser : {}),
         }
-        fs.writeFileSync(fpMeta, JSON.stringify(maskDeep(meta, secrets), null, 2), 'utf8')
+        const e1 = writeMeta()
+        if (e1) throw writeError('meta.json', e1)
 
         //3) 逐級
         for (let i = 0; i < levels.length; i++) {
@@ -404,12 +414,14 @@ async function WScanStress(fdOut, opt = {}) {
             }
         }
         if (meta) {
+            //寫入失敗由 writeMeta 之回傳判定; 引數之序列化(含使用方之 meta 值)仍可能同步拋錯, 故須保留 try/catch(不使整輪結果遺失、不遮蓋原始錯誤)
             try {
                 meta.nReleased = releaseSessions ? Math.max(0, sessions.length - pending.length) : 0
-                fs.writeFileSync(fpMeta, JSON.stringify(maskDeep(meta, secrets), null, 2), 'utf8')
+                const e2 = writeMeta()
+                if (e2) log(`無法更新 meta.json: ${reasonOf(e2)}`)
             }
             catch (err) {
-                log(`無法更新 ${fpMeta}: ${err.message}`)
+                log(maskSecrets(`無法更新 meta.json: ${getErrorMessage(err)}`, secrets))
             }
         }
     }

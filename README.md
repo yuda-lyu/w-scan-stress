@@ -153,7 +153,7 @@ test()
 | `scenario` | 情境物件，與 `buildScenario` 擇一（施壓前即檢查格式） |
 | `getSessions` | 取得 session 之函數，傳入虛擬使用者數 `n`，回傳 `n` 個 session 物件之陣列；預設不使用 session |
 | `releaseSessions` | 釋放 session 之函數，傳入 session 陣列，回傳未能釋放者之陣列（存於 `fpPending`）；拋錯或回傳非陣列時視為全部未能釋放 |
-| `fpPending` | 未能釋放之 session 之存檔路徑（含 session 之值，宜置於不入版控之處），預設結果資料夾之 `sessions_pending.json`；指定之路徑無法寫入時改存結果資料夾內 |
+| `fpPending` | 未能釋放之 session 之存檔路徑（含 session 之值，宜置於不入版控之處），預設結果資料夾之 `sessions_pending.json`；指定之路徑無法寫入時改存結果資料夾內；非字串、空字串、純空白或含 NUL 者即拒絕 |
 | `mode` | `level`（預設，逐級）或 `smoke`（1 位虛擬使用者走 1 趟） |
 | `levels` | 逐級之同時在線人數（正整數，不得重複），預設 `[10, 25, 50, 75, 100, 150, 200]` |
 | `ramp`、`dur`、`gap` | 每級之爬升時間（預設 `30s`）、持續時間（預設 `3m`），皆為 k6 之時間格式，須帶單位（如 `30s`、`3m`、`1m30s`、`500ms`；k6 將裸數字視為毫秒，故不接受）；級間休息秒數（非負數，預設 `30`；`gap × 1000` 超過計時器上限 `2147483647` 者視為未給而取 `30`） |
@@ -215,6 +215,11 @@ catch (err) {
 - 更新 k6（維護者）：`node toolg/genBinManifest.mjs`（查 k6 官方最新版 → 下載 Windows zip 與廠商公告之 checksums 檔 → 核對 sha256、大小 → 自算解出之 `k6.exe` 之校驗值 → 寫入 `bin/manifest.json`）；`--tag v2.3.0` 指定版本，`--dry` 乾跑（不寫檔，只印結果與相對現行清單之差異）。產生後跑測試，再推 GitHub 主幹即生效；包內基準清單於下次發布時更新。
 
 #### Breaking changes
+- `WScanStress` 之 `fdOut` 非字串、空字串、純空白或含 NUL 者，於讀 `opt`、取得 k6、取 session、建立資料夾之前拒絕 `invalid fdOut: …`（原 `''` 寫入目前工作目錄、非字串拋 Node `TypeError`）；要寫目前工作目錄須明給 `'.'`。
+- `opt.fpPending` 給了而非有效路徑（含 `''`、純空白、NUL）即拒絕 `invalid opt.fpPending: …`（原 `''` 取預設、純空白與 NUL 接受）；非字串之訊息同改（不帶值）。
+- `capture` 之 `fpOut` 同上之拒絕，先於啟動瀏覽器；擷取結果改原子寫入（寫入失敗保留舊檔、不留暫存檔；`fpOut` 為連結者改為拒絕，原經連結寫入）。
+- `meta.json` 改原子寫入：寫入失敗時保留舊內容（中途中止不留半份）；首次寫入失敗以 `無法寫入 meta.json: <錯誤碼>` 拒絕，更新失敗只記「無法更新 meta.json」。
+- 內部模組（不經主函數匯出）`buildReport`、`buildCompare`：路徑參數無效拋 `invalid …`；`fpIn` 不存在時 `buildReport` 拋 `無法讀取 fpIn 指定之結果: <錯誤碼>`；彙總讀不到、非 JSON 或非物件者拋固定訊息（不含路徑與檔案內容；讀檔失敗者保留系統錯誤碼 `code`）；結果夾之 `meta.json` 損毀不再拋錯，改於報告加註記列；`metrics` 非一般物件（含陣列）拒絕。
 - 主控台輸出遮蔽：`quiet: false`（預設）時 k6 之 stdout／stderr 印出前先遮蔽 session 之值（原樣印出改為以列為單位遮蔽後印出）。
 - k6.log 改為寫入時即遮蔽（原寫 k6 之原始分塊、該級結束後才遮蔽）：各串流以列為單位寫入，兩串流不再於列中交錯；原作法中 stderr 插在 stdout 跨塊之值中間時，該值會被切開而留在 k6.log。report.txt 與回傳之 `report` 亦經遮蔽。
 - session 遮蔽改經 wsemi 之串流遮罩器：值之 JSON 一、兩層跳脫形亦遮蔽（原只遮原文，含引號或反斜線之值會以跳脫形留在 k6.log 與報告；遮蔽後失敗請求之型態彙整可能合併）；部分重疊之兩值整段改為 `***`；鍵名超過 62 字元或含控制字元者以 `***` 取代（原為 `<鍵>`）。遮蔽清單併入清單檔內之值（經 `toJSON`、取值函數者）。

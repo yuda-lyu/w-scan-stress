@@ -20,6 +20,25 @@ const isEq = (v) => v === null || typeof v === 'string' || typeof v === 'boolean
 
 
 /**
+ * 由原子寫入(wsemi fsWriteTextAtomic)之失敗原因組出錯誤訊息
+ *
+ * 訊息為「無法寫入 <目標>: <原因>」, 不帶路徑(規範 V20); 原因為字串時用其原文, 為 Error 時用其錯誤碼(無則「寫入失敗」); 錯誤碼保留於回傳錯誤之 code
+ *
+ * @param {String} what 輸入寫入目標之名稱字串(如'meta.json')
+ * @param {*} e 輸入wsemi寫入結果之error(字串或Error)
+ * @returns {Error} 回傳帶訊息與code(code有值時)之錯誤物件
+ */
+export function writeError(what, e) {
+    const isStr = typeof e === 'string'
+    const code = !isStr && e && typeof e === 'object' && e.code ? e.code : ''
+    const reason = isStr ? e : (code || '寫入失敗')
+    const err = new Error(`無法寫入 ${what}: ${reason}`)
+    if (code) err.code = code
+    return err
+}
+
+
+/**
  * 檢查情境之格式，有誤即拋錯(於施壓前檢查，不做白工)
  *
  * 凡k6Scenario.js讀取之欄位皆須檢查，否則錯誤只會在施壓開始後於k6內以執行期例外出現

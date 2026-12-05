@@ -256,4 +256,249 @@ describe('WScanStress: 接線(假 k6)', function () {
         assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(r.fdRun, 'sessions_pending.json'), 'utf8')), [{ token }])
     })
 
+    it('fdOut 無效: 任何副作用前拒絕(逐值一案)', async function () {
+        let sb = path.join(fd, 'cwd-fdout')
+        fs.rmSync(sb, { recursive: true, force: true })
+        fs.mkdirSync(sb, { recursive: true })
+        let cwdBak = process.cwd()
+        let called = 0
+        let getSessions = async () => {
+            called++
+            return [{}]
+        }
+        let cases = [
+            ['', /invalid fdOut: must be a non-empty string/],
+            ['   ', /invalid fdOut: must be a non-blank string/],
+            ['　', /invalid fdOut: must be a non-blank string/],
+            [undefined, /invalid fdOut: must be a non-empty string/],
+            [null, /invalid fdOut: must be a non-empty string/],
+            [123, /invalid fdOut: must be a non-empty string/],
+            [{}, /invalid fdOut: must be a non-empty string/],
+            [['x'], /invalid fdOut: must be a non-empty string/],
+            ['a\0b', /invalid fdOut: must not contain a NUL character/],
+        ]
+        try {
+            process.chdir(sb)
+            for (let [v, re] of cases) {
+                tap.calls.length = 0
+                called = 0
+                //規則: fdOut 非字串、空字串、純空白、含 NUL 即拒, 先於讀 opt、取得 k6、取 session、建立資料夾(dspec K2、V17、V19、V20)
+                await assert.rejects(wss(v, { scenario, mode: 'smoke', quiet: true, k6Path: fakeExe, getSessions }), re, JSON.stringify(v))
+                //規則: 無效時不起 k6、不取 session、不在工作目錄留下任何檔案
+                assert.equal(tap.calls.length, 0, JSON.stringify(v))
+                assert.equal(called, 0, JSON.stringify(v))
+                assert.deepStrictEqual(fs.readdirSync(sb), [], JSON.stringify(v))
+            }
+            //規則: fdOut 之檢查先於讀 opt: opt 亦無效時回報者為 fdOut
+            await assert.rejects(wss('', 'x'), /invalid fdOut: must be a non-empty string/)
+        }
+        finally {
+            process.chdir(cwdBak)
+            fs.rmSync(sb, { recursive: true, force: true })
+        }
+    })
+
+    it('fdOut 明給 \'.\': 照常(相對路徑可)', async function () {
+        let sb = path.join(fd, 'cwd-dot')
+        fs.rmSync(sb, { recursive: true, force: true })
+        fs.mkdirSync(sb, { recursive: true })
+        let cwdBak = process.cwd()
+        let r
+        try {
+            process.chdir(sb)
+            //規則: '.' 與相對路徑照常接受(要寫目前工作目錄須明給 '.'), resolve 後據以建立結果夾
+            r = await wss('.', { scenario, mode: 'smoke', quiet: true, k6Path: fakeExe, getSessions: async () => [{}] })
+        }
+        finally {
+            process.chdir(cwdBak)
+        }
+        try {
+            assert.ok(r && r.fdRun, String(r))
+            //規則: 結果夾落在指定之資料夾(偵測之值即使用之值)
+            assert.equal(path.dirname(path.resolve(r.fdRun)), path.resolve(sb))
+            assert.ok(fs.existsSync(path.join(r.fdRun, 'meta.json')))
+        }
+        finally {
+            fs.rmSync(sb, { recursive: true, force: true })
+        }
+    })
+
+    it('meta.json 第二次寫入不就地改寫(硬連結之另一名維持首次內容)', async function () {
+        let fdo = path.join(fd, 'o-meta-link')
+        fs.rmSync(fdo, { recursive: true, force: true })
+        let other = ''
+        let r = await wss(fdo, {
+            scenario,
+            mode: 'smoke',
+            quiet: true,
+            k6Path: fakeExe,
+            getSessions: async () => [{}],
+            releaseSessions: async () => {
+                let ent = fs.readdirSync(fdo, { withFileTypes: true }).find((e) => e.isDirectory())
+                let fpMeta = path.join(fdo, ent.name, 'meta.json')
+                other = path.join(fdo, 'meta.link.json')
+                fs.linkSync(fpMeta, other)
+                return []
+            },
+        })
+        //規則: meta.json 以原子寫入(暫存檔後改名取代), 不就地改寫(硬連結之另一名不受第二次寫入影響)
+        assert.ok(!JSON.parse(fs.readFileSync(other, 'utf8')).nReleased, other)
+        assert.equal(JSON.parse(fs.readFileSync(path.join(r.fdRun, 'meta.json'), 'utf8')).nReleased, 1)
+        //規則: 成功後不留暫存檔
+        assert.deepStrictEqual(fs.readdirSync(r.fdRun).filter((x) => x.endsWith('.tmp')), [])
+    })
+
+    it('meta.json 更新寫到一半失敗: resolve, 舊 meta 完整, 有報告, 記日誌', async function () {
+        let fdo = path.join(fd, 'o-meta-enospc')
+        fs.rmSync(fdo, { recursive: true, force: true })
+        let logs = []
+        let origLog = console.log
+        let origW = fs.writeFileSync
+        fs.writeFileSync = function (fp, data, o) {
+            let bn = path.basename(String(fp))
+            if (bn.startsWith('meta.json') && String(data).includes('nReleased')) {
+                origW.call(fs, fp, String(data).slice(0, 20), (o && typeof o === 'object') ? { ...o } : o)
+                throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })
+            }
+            return origW.call(fs, fp, data, o)
+        }
+        console.log = (m) => logs.push(String(m))
+        let r = null
+        let rej = null
+        try {
+            //規則: 第二次(更新)寫入失敗只記日誌, 舊 meta.json 完整保留, 流程照常出報告
+            r = await wss(fdo, { scenario, mode: 'smoke', quiet: true, k6Path: fakeExe, getSessions: async () => [{}] }).catch((e) => {
+                rej = e
+                return null
+            })
+        }
+        finally {
+            fs.writeFileSync = origW
+            console.log = origLog
+        }
+        assert.ok(!rej, rej && rej.message)
+        let meta = JSON.parse(fs.readFileSync(path.join(r.fdRun, 'meta.json'), 'utf8'))
+        assert.ok(!('nReleased' in meta), JSON.stringify(meta))
+        assert.ok(fs.existsSync(path.join(r.fdRun, 'report.txt')))
+        //規則: 日誌只指名檔名與錯誤碼, 不帶路徑(V20)
+        assert.ok(logs.includes('無法更新 meta.json: ENOSPC'), logs.join('\n'))
+        assert.deepStrictEqual(fs.readdirSync(r.fdRun).filter((x) => x.endsWith('.tmp')), [])
+    })
+
+    it('meta.json 首次寫入失敗: reject 帶 code, 已釋放, 不留檔與暫存', async function () {
+        let fdo = path.join(fd, 'o-meta-first')
+        fs.rmSync(fdo, { recursive: true, force: true })
+        let released = 0
+        let origW = fs.writeFileSync
+        fs.writeFileSync = function (fp, data, o) {
+            let bn = path.basename(String(fp))
+            if (bn.startsWith('meta.json')) {
+                origW.call(fs, fp, String(data).slice(0, 20), (o && typeof o === 'object') ? { ...o } : o)
+                throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })
+            }
+            return origW.call(fs, fp, data, o)
+        }
+        let err = null
+        try {
+            //規則: 首次寫入失敗於 try 內抛錯(帶 code), 仍經 finally 釋放 session 後 reject
+            err = await wss(fdo, {
+                scenario,
+                mode: 'smoke',
+                quiet: true,
+                k6Path: fakeExe,
+                getSessions: async () => [{}],
+                releaseSessions: async () => {
+                    released++
+                    return []
+                },
+            }).then(() => null, (e) => e)
+        }
+        finally {
+            fs.writeFileSync = origW
+        }
+        assert.ok(err, 'should reject')
+        //規則: 訊息只指名寫入目標與錯誤碼, 不帶路徑(V20)
+        assert.equal(err.message, '無法寫入 meta.json: ENOSPC')
+        assert.equal(err.code, 'ENOSPC')
+        assert.equal(released, 1)
+        let dir = fs.readdirSync(fdo, { withFileTypes: true }).find((e) => e.isDirectory())
+        assert.ok(!fs.existsSync(path.join(fdo, dir.name, 'meta.json')))
+        assert.deepStrictEqual(fs.readdirSync(path.join(fdo, dir.name)).filter((x) => x.endsWith('.tmp')), [])
+    })
+
+    it('meta.json 更新時序列化拋錯(使用方之值於施壓後改變): resolve, 有報告, 日誌遮蔽 session 之值', async function () {
+        let fdo = path.join(fd, 'o-meta-throw')
+        fs.rmSync(fdo, { recursive: true, force: true })
+        let broken = false
+        let extra = {
+            toJSON: () => {
+                if (broken) throw new Error(`boom ${token}`)
+                return {}
+            },
+        }
+        let logs = []
+        let origLog = console.log
+        console.log = (m) => logs.push(String(m))
+        let r = null
+        let rej = null
+        try {
+            //規則: 結尾之 meta.json 更新與其他收尾項目各自獨立, 序列化拋錯只記日誌, 不使整輪結果遺失(R04③)
+            r = await wss(fdo, {
+                scenario,
+                mode: 'smoke',
+                quiet: true,
+                k6Path: fakeExe,
+                meta: () => ({ extra }),
+                getSessions: async () => [{ token }],
+                releaseSessions: async () => {
+                    broken = true
+                    return []
+                },
+            }).catch((e) => {
+                rej = e
+                return null
+            })
+        }
+        finally {
+            console.log = origLog
+        }
+        assert.ok(!rej, rej && rej.message)
+        assert.ok(fs.existsSync(path.join(r.fdRun, 'report.txt')))
+        //規則: 舊(首次寫入之)meta.json 完整保留
+        assert.ok(!('nReleased' in JSON.parse(fs.readFileSync(path.join(r.fdRun, 'meta.json'), 'utf8'))))
+        let all = logs.join('\n')
+        assert.ok(all.includes('無法更新 meta.json: boom <token>'), all)
+        //規則: 記錄之訊息中 session 之值已遮蔽(R04②、R18)
+        assert.ok(!all.includes(token), all)
+    })
+
+    it('meta.json 更新拋錯不遮蓋原始錯誤: reject 者為施壓流程之錯誤, 且已釋放', async function () {
+        let fdo = path.join(fd, 'o-meta-mask')
+        fs.rmSync(fdo, { recursive: true, force: true })
+        let extra = {}
+        let released = 0
+        let err = await wss(fdo, {
+            scenario,
+            mode: 'smoke',
+            quiet: true,
+            k6Path: fakeExe,
+            meta: () => {
+                //使該級之輸出資料夾名被一般檔案占住: 首次寫入 meta.json 之後之 mkdir 拋 EEXIST
+                let ent = fs.readdirSync(fdo, { withFileTypes: true }).find((e) => e.isDirectory())
+                fs.writeFileSync(path.join(fdo, ent.name, 'smoke'), 'x', 'utf8')
+                return { extra }
+            },
+            getSessions: async () => [{}],
+            releaseSessions: async () => {
+                released++
+                extra.n = 1n //更新 meta.json 時 JSON.stringify 拋 TypeError
+                return []
+            },
+        }).then(() => null, (e) => e)
+        //規則: 收尾之任一項失敗只記錄, 不遮蓋 try 區塊之原始錯誤(R04③)
+        assert.ok(err, 'should reject')
+        assert.equal(err.code, 'EEXIST', err.message)
+        assert.equal(released, 1)
+    })
+
 })

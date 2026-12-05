@@ -4,6 +4,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import fsReadJson from 'wsemi/src/fsReadJson.mjs'
+import isobj from 'wsemi/src/isobj.mjs'
+import chkPath from 'wsemi/src/chkPath.mjs'
 import { GATE_METRICS } from './config.mjs'
 import { listSnapErrors } from './procStat.mjs'
 
@@ -13,6 +15,27 @@ const pad = (s, n) => String(s).padEnd(n)
 const padL = (s, n) => String(s).padStart(n)
 const pct = (v) => ((v || 0) * 100).toFixed(2) + '%'
 const g = (m, k, s) => (m[k] && m[k].values) ? m[k].values[s] : null
+
+
+/**
+ * 讀一份彙總(summary.json)並檢核內容
+ *
+ * 讀不到、非合法JSON、非一般物件各以固定訊息拋錯(指名參數名, 不帶路徑與檔案內容, 規範V20); 系統錯誤碼保留於錯誤物件之code
+ *
+ * @param {String} fp 輸入彙總檔之路徑字串
+ * @param {String} name 輸入參數名稱字串(用於訊息, 如'fpIn'、'fpA')
+ * @returns {Object} 回傳彙總內容物件
+ */
+export function readSummary(fp, name) {
+    const r = fsReadJson(fp)
+    if (r.error) {
+        if (r.error.name === 'SyntaxError') throw new Error(`無法解析 ${name} 指定之彙總: 非合法之 JSON`)
+        const code = r.error.code
+        throw Object.assign(new Error(`無法讀取 ${name} 指定之彙總: ${code || '讀取失敗'}`), code ? { code } : {})
+    }
+    if (!isobj(r.success)) throw new Error(`${name} 指定之彙總內容非物件(非 k6 之 summary.json?)`)
+    return r.success
+}
 
 
 /**
@@ -148,7 +171,7 @@ const sysCpuTxt = (sys) => {
 /**
  * 產製文字報告
  *
- * @param {String} fpIn 輸入結果資料夾(含smoke或vusNNN子資料夾，即WScanStress之fdRun)或單一summary.json之路徑字串
+ * @param {String} fpIn 輸入結果資料夾(含smoke或vusNNN子資料夾，即WScanStress之fdRun)或單一summary.json之路徑字串；非字串、空字串或含NUL者即拒(invalid fpIn: …)；取不到狀態(如不存在)者拋「無法讀取 fpIn 指定之結果: <錯誤碼>」(保留code)；單一summary.json讀不到、非合法JSON、非一般物件者以固定訊息拋錯(不帶路徑與檔案內容)；結果資料夾之meta.json損毀或非物件時不拋錯，於報告加一列註記(參數、情境、測試機與各行程欄從缺，✗以預設門檻標示)
  * @param {Object} [opt={}] 輸入設定物件，undefined、null或非一般物件視為未給
  * @param {String} [opt.fpLog=''] 輸入fpIn為單一summary.json時之k6.log路徑字串
  * @param {Object} [opt.labels] 輸入顯示名稱物件，預設取meta.json之labels
@@ -156,11 +179,27 @@ const sysCpuTxt = (sys) => {
  */
 export function buildReport(fpIn, opt = {}) {
     const rd = getOptReader('w-scan-stress buildReport', opt)
+    const msgFpIn = chkPath(fpIn, 'fpIn')
+    if (msgFpIn) throw new Error(msgFpIn)
     const out = []
     const p = (s = '') => out.push(s)
-    const isFile = fs.statSync(fpIn).isFile()
+    //statSync 之失敗(如路徑不存在)包為固定訊息並保留code, 不帶Node原生訊息之路徑(規範V20)
+    let isFile = false
+    try {
+        isFile = fs.statSync(fpIn).isFile()
+    }
+    catch (err) {
+        const code = err && err.code ? err.code : ''
+        throw Object.assign(new Error(`無法讀取 fpIn 指定之結果: ${code || '讀取失敗'}`), code ? { code } : {})
+    }
     const fpMeta = isFile ? '' : path.join(fpIn, 'meta.json')
-    const meta = fpMeta && fs.existsSync(fpMeta) ? JSON.parse(fs.readFileSync(fpMeta, 'utf8')) : {}
+    let meta = {}
+    let metaBad = false
+    if (fpMeta && fs.existsSync(fpMeta)) {
+        const r = fsReadJson(fpMeta)
+        if (!r.error && isobj(r.success)) meta = r.success
+        else metaBad = true
+    }
     const labels = rd.read('labels') || meta.labels || {}
     const lb = (k) => labels[k] ? `${k}(${labels[k]})` : k
     const procs = Object.keys(meta.procPorts || {})
@@ -235,7 +274,7 @@ export function buildReport(fpIn, opt = {}) {
 
     if (isFile) {
         //單一 summary.json
-        const data = JSON.parse(fs.readFileSync(fpIn, 'utf8'))
+        const data = readSummary(fpIn, 'fpIn')
         p('檔案: ' + fpIn)
         p()
         detail({ data, m: data.metrics || {}, sys: null, fpLog: rd.read('fpLog') || '' }, '結果')
@@ -250,6 +289,7 @@ export function buildReport(fpIn, opt = {}) {
     const lab = (x) => x.name === 'smoke' ? 'smoke' : `${Number(x.name.slice(3))}人`
 
     p('資料夾: ' + fpIn)
+    if (metaBad) p('(meta.json 無法讀取或內容損毀: 參數、情境、測試機與各行程欄從缺, 各分組 p95 之 ✗ 以預設門檻 2.00s 標示)')
     if (meta.time) {
         p(meta.mode === 'smoke' ? `參數: mode=smoke 1 位虛擬使用者走 1 趟; k6 ${meta.k6}` : `參數: mode=${meta.mode} 每級爬升 ${meta.ramp} + 持續 ${meta.dur}; 級間休息 ${meta.gap}s; k6 ${meta.k6}`)
         if (meta.scenario) p(`情境: ${meta.scenario.phases.map((ph) => `${ph.kind}${ph.name ? `(${ph.name})` : ''}${ph.nReqs ? ` ${ph.nReqs} 個請求` : ''}`).join(' → ')}`)

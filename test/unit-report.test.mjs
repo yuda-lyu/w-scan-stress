@@ -399,3 +399,73 @@ describe('report: 級距不完整、損毀與排序', function () {
     })
 
 })
+
+
+describe('report: 讀檔訊息與 meta 損毀', function () {
+
+    let fd = path.resolve('./test/_tmp/report_read')
+
+    before(function () {
+        fs.rmSync(fd, { recursive: true, force: true })
+        fs.cpSync(fdRun, fd, { recursive: true })
+    })
+
+    after(function () {
+        fs.rmSync(fd, { recursive: true, force: true })
+        assert.ok(!fs.existsSync(fd))
+    })
+
+    it('單檔: 非 JSON、null、路徑空字串', function () {
+        let fpBad = path.join(fd, 'single_bad.json')
+        fs.writeFileSync(fpBad, 'SECRETMARK{', 'utf8')
+        //規則: 讀不到或非合法 JSON 者以固定訊息拋錯, 指名參數 fpIn, 不帶路徑與檔案內容(V20)
+        assert.throws(() => buildReport(fpBad), { message: '無法解析 fpIn 指定之彙總: 非合法之 JSON' })
+        let fpNull = path.join(fd, 'single_null.json')
+        fs.writeFileSync(fpNull, 'null', 'utf8')
+        //規則: 內容非物件(含 null)即拒
+        assert.throws(() => buildReport(fpNull), { message: 'fpIn 指定之彙總內容非物件(非 k6 之 summary.json?)' })
+        //規則: 路徑參數無效即拒(不帶值)
+        assert.throws(() => buildReport(''), /invalid fpIn: must be a non-empty string/)
+    })
+
+    it('fpIn 不存在: 固定訊息加錯誤碼, 不帶路徑', function () {
+        let fp = path.join(fd, 'no-such-run')
+        let err = null
+        try {
+            buildReport(fp)
+        }
+        catch (e) {
+            err = e
+        }
+        //規則: statSync 失敗包為固定訊息並保留 code, 指名參數 fpIn, 不帶路徑(Node 原生訊息含路徑, V20)
+        assert.ok(err, 'should throw')
+        assert.equal(err.code, 'ENOENT')
+        assert.equal(err.message, '無法讀取 fpIn 指定之結果: ENOENT')
+    })
+
+    it('結果夾之 meta.json 損毀、空檔、null: 不拋, 加註記列, 各級照列', function () {
+        let fpMeta = path.join(fd, 'meta.json')
+        let orig = fs.readFileSync(fpMeta)
+        let note = '(meta.json 無法讀取或內容損毀: 參數、情境、測試機與各行程欄從缺, 各分組 p95 之 ✗ 以預設門檻 2.00s 標示)'
+        //規則: meta.json 完好者不加註記列
+        assert.ok(!buildReport(fd).includes('meta.json 無法讀取'))
+        try {
+            for (let v of ['{"time":', '', 'null', '[]']) {
+                fs.writeFileSync(fpMeta, v, 'utf8')
+                let t = ''
+                //規則: meta.json 損毀或非物件不拋錯(與 R13① 對 summary/sys 一致)
+                assert.doesNotThrow(() => {
+                    t = buildReport(fd)
+                }, v)
+                //規則: 於資料夾列之後加一列註記, 並照列各級
+                assert.ok(t.includes(`\n${note}\n`), v)
+                assert.ok(t.includes('=== 各級總覽 ==='), v)
+                assert.ok(/^10人\s/m.test(t), v)
+            }
+        }
+        finally {
+            fs.writeFileSync(fpMeta, orig)
+        }
+    })
+
+})

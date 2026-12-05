@@ -136,10 +136,13 @@ describe('WScanStress: 參數檢查', function () {
             //規則: levels 須為陣列且不得重複
             [{ levels: 10 }, /opt\.levels 須為正整數之非空陣列/],
             [{ levels: [10, 10] }, /opt\.levels 不得重複/],
-            //規則: 空字串不當成未給; label 不得過長; fpPending 須為字串
+            //規則: 空字串不當成未給; label 不得過長; fpPending 給了而無效(非字串、空字串、純空白、含 NUL)即拒
             [{ ramp: '' }, /opt\.ramp/],
             [{ label: 'x'.repeat(101) }, /opt\.label 不得超過 100 字元/],
-            [{ fpPending: 5 }, /opt\.fpPending 須為字串/],
+            [{ fpPending: 5 }, /invalid opt\.fpPending: must be a non-empty string/],
+            [{ fpPending: '' }, /invalid opt\.fpPending: must be a non-empty string/],
+            [{ fpPending: '   ' }, /invalid opt\.fpPending: must be a non-blank string/],
+            [{ fpPending: 'a\0b' }, /invalid opt\.fpPending: must not contain a NUL character/],
         ]
         for (let [o, re] of bad) {
             //k6Path 指向不存在之檔案: 若某項檢核漏了, 會因 k6 不存在而失敗(訊息不符), 不會下載 k6 並真的施壓

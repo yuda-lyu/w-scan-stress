@@ -400,6 +400,107 @@ describe('capture: 事件處理(假瀏覽器, 不需 playwright 之瀏覽器)', 
         assert.equal(r.diff, null)
     })
 
+    it('fpOut 無效: 啟動瀏覽器前拒絕', async function () {
+        let sb = path.join(fd, 'cwd-fpout')
+        fs.rmSync(sb, { recursive: true, force: true })
+        fs.mkdirSync(sb, { recursive: true })
+        let cwdBak = process.cwd()
+        let started = 0
+        let launchBrowser = async () => {
+            started++
+            throw new Error('SHOULD-NOT-LAUNCH')
+        }
+        let cases = [
+            ['', /invalid fpOut: must be a non-empty string/],
+            ['   ', /invalid fpOut: must be a non-blank string/],
+            [undefined, /invalid fpOut: must be a non-empty string/],
+            [123, /invalid fpOut: must be a non-empty string/],
+            ['a\0b', /invalid fpOut: must not contain a NUL character/],
+        ]
+        try {
+            process.chdir(sb)
+            for (let [v, re] of cases) {
+                //規則: fpOut 為寫入目標, 無效即拒(非字串、空字串、純空白、含 NUL), 先於啟動瀏覽器(dspec §11、V17、V19、V20)
+                await assert.rejects(capture(v, { url: U, launchBrowser, steps: [] }), re, String(v))
+                //規則: 無效時不啟動瀏覽器、不在工作目錄留下任何檔案
+                assert.equal(started, 0, String(v))
+                assert.deepStrictEqual(fs.readdirSync(sb), [], String(v))
+            }
+        }
+        finally {
+            process.chdir(cwdBak)
+            fs.rmSync(sb, { recursive: true, force: true })
+        }
+    })
+
+    it('擷取結果原子寫入: 硬連結之另一名維持舊內容', async function () {
+        let fpOut = path.join(fd, 'atomic.json')
+        let other = path.join(fd, 'atomic.link.json')
+        let old = JSON.stringify({ reqs: [{ stage: 'S1_one', path: '/old' }] })
+        fs.writeFileSync(fpOut, old, 'utf8')
+        fs.rmSync(other, { force: true })
+        fs.linkSync(fpOut, other)
+        let { browser, page } = fakeBrowser()
+        let r = await capture(fpOut, {
+            url: U,
+            launchBrowser: async () => browser,
+            steps: [{
+                name: 'one',
+                run: () => {
+                    page.emit('requestfinished', fakeReq('/new'))
+                },
+                waitMs: 100,
+            }],
+            fpBase: fpOut,
+        })
+        //規則: 比對照常(基準於寫入前讀取)
+        assert.deepStrictEqual(r.diff.added, ['S1 | /new'])
+        assert.deepStrictEqual(r.diff.removed, ['S1 | /old'])
+        //規則: 擷取結果以原子寫入(暫存檔後改名取代), 硬連結之另一名維持舊內容
+        assert.equal(fs.readFileSync(other, 'utf8'), old)
+        assert.ok(JSON.parse(fs.readFileSync(fpOut, 'utf8')).reqs.some((q) => q.path === '/new'))
+        //規則: 成功後不留暫存檔
+        assert.deepStrictEqual(fs.readdirSync(fd).filter((x) => x.endsWith('.tmp')), [])
+    })
+
+    it('擷取結果寫入失敗: 舊檔位元組不變, 不留暫存', async function () {
+        let fpOut = path.join(fd, 'keep.json')
+        let old = '{"reqs":[]}'
+        fs.writeFileSync(fpOut, old, 'utf8')
+        let bn = path.basename(fpOut)
+        let origW = fs.writeFileSync
+        fs.writeFileSync = function (fp, data, o) {
+            if (path.basename(String(fp)).startsWith(bn)) {
+                origW.call(fs, fp, String(data).slice(0, 10), (o && typeof o === 'object') ? { ...o } : o)
+                throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })
+            }
+            return origW.call(fs, fp, data, o)
+        }
+        let err
+        try {
+            //規則: 寫入失敗即 reject(訊息不帶路徑), 舊檔完整保留
+            err = await capture(fpOut, { url: U, launchBrowser: async () => fakeBrowser().browser, steps: [] }).then(() => null, (e) => e)
+        }
+        finally {
+            fs.writeFileSync = origW
+        }
+        //規則: 訊息只指名寫入目標與錯誤碼, 不帶路徑(V20)
+        assert.equal(err && err.message, '無法寫入 擷取結果(fpOut): ENOSPC')
+        assert.equal(err.code, 'ENOSPC')
+        assert.equal(fs.readFileSync(fpOut, 'utf8'), old)
+        //規則: 失敗路徑清除暫存檔
+        assert.deepStrictEqual(fs.readdirSync(fd).filter((x) => x.endsWith('.tmp')), [])
+    })
+
+    it('擷取結果之目標為資料夾: 以寫入器之原因拒絕, 不帶路徑', async function () {
+        let fpOut = path.join(fd, 'isdir')
+        fs.mkdirSync(fpOut, { recursive: true })
+        let err = await capture(fpOut, { url: U, launchBrowser: async () => fakeBrowser().browser, steps: [] }).then(() => null, (e) => e)
+        //規則: 寫入器回字串原因者原樣併入訊息(不帶路徑), 資料夾內容不動
+        assert.equal(err && err.message, '無法寫入 擷取結果(fpOut): invalid fp: must be a file or not exist')
+        assert.deepStrictEqual(fs.readdirSync(fpOut), [])
+    })
+
 })
 
 
