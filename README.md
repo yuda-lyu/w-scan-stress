@@ -8,8 +8,42 @@ A stress tester with injectable scenarios and sessions, based on k6, in nodejs.
 [![npm download](https://img.shields.io/npm/dm/w-scan-stress.svg)](https://npmjs.org/package/w-scan-stress) 
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-scan-stress.svg)](https://www.jsdelivr.com/package/npm/w-scan-stress)
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-scan-stress/WScanStress.html).
+## 定位
+
+基於k6且可注入情境與工作階段之壓力測試工具,僅支援 Windows
+
+## 何時用 / 不適用
+
+- 適用:對自己有權限測試之網站或 API 逐級增加同時在線人數施壓,超過安全閘即中止,產出文字報告
+- 適用:受測系統需登入或請求本體需自行編碼:由使用方以 `getSessions`/`releaseSessions`、`buildScenario` 注入
+- 適用:施壓時一併記錄整機與指定埠之服務行程資源;另以 `w-scan-stress/src/compare.mjs` 之 `buildCompare` 對照兩次之回應時間與失敗率(不含資源)
+- 適用:以 `w-scan-stress/src/capture.mjs` 擷取網頁實際送出之請求,作為組成情境之依據
+- 不適用:依賴套件或原始碼之弱點掃描,請用 w-scan-dep、w-scan-vulnerability
+- 不適用:網頁功能之端到端測試與標準圖比對,請用 w-package-tools-e2e
+- 不適用:Windows 以外之作業系統,或多台機器之分散式施壓
+
+## API 一覽
+<!-- wpt:api:start files=WScanStress.mjs,ensureBins.mjs,capture.mjs,report.mjs,compare.mjs -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| WScanStress | fdOut, opt, [opt.buildScenario], [opt.scenario], [opt.getSessions], [opt.releaseSessions], [opt.fpPending], [opt.mode], [opt.levels], [opt.ramp], [opt.dur], [opt.gap], [opt.batchPerHost], [opt.gate], [opt.label], [opt.k6Path], [opt.offline], [opt.fdTools], [opt.procPorts], [opt.labels], [opt.meta], [opt.quiet], [opt.debug], [opt.funLog] | 壓力測試 |
+| ensureBins | [opt] | 取得本套件之外部執行檔k6.exe: 首次使用時自k6官方發布(版本標籤之資產網址，zip)下載(或自鏡像取得)並解出，以bin/manifest.json之SHA-256與大小校驗，之後自快取取得(亦校驗) |
+| maskUrlDef | u | 預設之網址遮蔽：查詢參數名含token、key、secret、password、auth者改為&lt;masked> |
+| diffCapture | reqsBase, reqs, [opt], [opt.keyOf], [opt.skip] | 比對兩次擷取之各階段請求，階段以序號(S1、S2…)比對，請求以opt.keyOf取鍵 |
+| capture | fpOut, opt, opt.url, [opt.steps], [opt.prepare], [opt.origins], [opt.classify], [opt.decode], [opt.maskUrl], [opt.interceptXhrBody], [opt.fpBase], [opt.diff], [opt.headless], [opt.browserChannel], [opt.executablePath], [opt.launchBrowser], [opt.viewport] | 以瀏覽器擷取網頁操作時所發出之請求 |
+| readSummary | fp, name | 讀一份彙總(summary.json)並檢核內容 |
+| loadLevel | fd | 讀一級之結果(summary.json、sys.json、k6.log) |
+| namesOf | m | 彙總中之請求分組名稱(http_req_duration{name:&lt;分組>}，依出現順序) |
+| timersOf | m | 彙總中之計時名稱(有&lt;計時>_ok之Trend) |
+| failedChecks | data | 彙總中失敗之檢核(遞迴走訪root_group之各group) |
+| failStat | fpLog | 由k6.log統計失敗請求之筆數、型態與逐秒分佈 |
+| cpuOf | sys, k | 行程於該級期間之平均處理器使用率(以單一核心為100%) |
+| buildReport | fpIn, [opt], [opt.fpLog], [opt.labels] | 產製文字報告 |
+| ratio | a, b, [lower] | 改善倍數之文字 |
+| buildCompare | fpA, fpB, [opt], [opt.labA], [opt.labB], [opt.labels] | 比較兩次結果 |
+
+<!-- wpt:api:end -->
 
 ## Installation
 
@@ -292,3 +326,46 @@ console.log(buildCompare('<前>/vus050/summary.json', '<後>/vus050/summary.json
 - 測試工具與受測之服務同在一台主機時，k6 本身亦佔用處理器；報告列出整機之處理器使用率供判斷。
 - 受測系統若對每個登入狀態限制呼叫次數，應以 `getSessions` 為每位虛擬使用者各自登入，勿共用。
 - 連網取得 k6 時，主幹模式每次呼叫先取一次 GitHub 主幹之清單（`raw.githubusercontent.com`，不受 GitHub API 每小時 60 次之限制）；快取命中時不再下載 zip。
+
+## 用法
+
+
+前置條件:Windows;首次執行會取得 `k6.exe`(見〈外部執行檔〉).只對自己有權限測試之系統施壓.下例自建本機服務,以 `smoke` 模式(1 位虛擬使用者走 1 趟)跑一次:
+
+```js
+import http from 'http'
+import wss from 'w-scan-stress'
+
+async function test() {
+
+    //受測服務: 本範例自建於本機, 實際使用時換成受測之系統
+    let server = http.createServer((req, res) => res.end('ok'))
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    let url = `http://127.0.0.1:${server.address().port}`
+
+    try {
+        let r = await wss('./test/output', {
+            scenario: {
+                phases: [
+                    { kind: 'requests', name: 'enter', steps: [[{ name: 'home', url: `${url}/`, check: { status: [200] } }]] },
+                ],
+            },
+            mode: 'smoke', //逐級施壓則改給 levels, 如 [10, 25, 50]
+            quiet: true,
+        })
+        console.log(r.levels) //各級之 { vus, code, gate }
+        console.log(r.report)
+    }
+    finally {
+        server.close()
+    }
+
+}
+test()
+    .catch((err) => {
+        console.log(err)
+    })
+```
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-scan-stress/WScanStress.html).
