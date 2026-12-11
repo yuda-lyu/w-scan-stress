@@ -1,10 +1,10 @@
 {
   "name": "w-scan-stress",
-  "version": "1.0.69",
+  "version": "1.0.70",
   "description": "基於k6且可注入情境與工作階段之壓力測試工具,僅支援 Windows",
   "main": "dist/w-scan-stress.umd.js",
   "dependencies": {
-    "w-playwright": "^1.0.14",
+    "w-playwright": "^1.0.15",
     "wsemi": "^1.9.112"
   },
   "devDependencies": {
