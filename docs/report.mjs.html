@@ -29,7 +29,7 @@
 <nav >
     
     
-    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="WScanStress.html">WScanStress</a></li></ul><h3>Global</h3><ul><li><a href="global.html#DEFAULTS">DEFAULTS</a></li><li><a href="global.html#GATE">GATE</a></li><li><a href="global.html#GATE_METRICS">GATE_METRICS</a></li><li><a href="global.html#RESERVED_METRICS">RESERVED_METRICS</a></li><li><a href="global.html#buildCompare">buildCompare</a></li><li><a href="global.html#buildReport">buildReport</a></li><li><a href="global.html#capture">capture</a></li><li><a href="global.html#collectSecrets">collectSecrets</a></li><li><a href="global.html#cpuOf">cpuOf</a></li><li><a href="global.html#diffCapture">diffCapture</a></li><li><a href="global.html#ensureBins">ensureBins</a></li><li><a href="global.html#failStat">failStat</a></li><li><a href="global.html#failedChecks">failedChecks</a></li><li><a href="global.html#gateTriggered">gateTriggered</a></li><li><a href="global.html#genSessionMasker">genSessionMasker</a></li><li><a href="global.html#k6Version">k6Version</a></li><li><a href="global.html#listSnapErrors">listSnapErrors</a></li><li><a href="global.html#loadLevel">loadLevel</a></li><li><a href="global.html#locateK6Script">locateK6Script</a></li><li><a href="global.html#maskDeep">maskDeep</a></li><li><a href="global.html#maskFile">maskFile</a></li><li><a href="global.html#maskSecrets">maskSecrets</a></li><li><a href="global.html#maskUrlDef">maskUrlDef</a></li><li><a href="global.html#namesOf">namesOf</a></li><li><a href="global.html#normOpt">normOpt</a></li><li><a href="global.html#pidOfPort">pidOfPort</a></li><li><a href="global.html#procStat">procStat</a></li><li><a href="global.html#ratio">ratio</a></li><li><a href="global.html#readKey">readKey</a></li><li><a href="global.html#readSummary">readSummary</a></li><li><a href="global.html#releaseAll">releaseAll</a></li><li><a href="global.html#runK6">runK6</a></li><li><a href="global.html#savePending">savePending</a></li><li><a href="global.html#snapProcs">snapProcs</a></li><li><a href="global.html#startSampler">startSampler</a></li><li><a href="global.html#summarizeScenario">summarizeScenario</a></li><li><a href="global.html#timersOf">timersOf</a></li><li><a href="global.html#validateScenario">validateScenario</a></li><li><a href="global.html#writeError">writeError</a></li></ul>
+    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="WScanStress.html">WScanStress</a></li></ul><h3>Global</h3><ul><li><a href="global.html#DEFAULTS">DEFAULTS</a></li><li><a href="global.html#GATE">GATE</a></li><li><a href="global.html#GATE_METRICS">GATE_METRICS</a></li><li><a href="global.html#RESERVED_METRICS">RESERVED_METRICS</a></li><li><a href="global.html#buildCompare">buildCompare</a></li><li><a href="global.html#buildReport">buildReport</a></li><li><a href="global.html#capture">capture</a></li><li><a href="global.html#collectSecrets">collectSecrets</a></li><li><a href="global.html#cpuOf">cpuOf</a></li><li><a href="global.html#diffCapture">diffCapture</a></li><li><a href="global.html#ensureBins">ensureBins</a></li><li><a href="global.html#errReason">errReason</a></li><li><a href="global.html#failStat">failStat</a></li><li><a href="global.html#failedChecks">failedChecks</a></li><li><a href="global.html#gateTriggered">gateTriggered</a></li><li><a href="global.html#genSessionMasker">genSessionMasker</a></li><li><a href="global.html#k6Version">k6Version</a></li><li><a href="global.html#listSnapErrors">listSnapErrors</a></li><li><a href="global.html#loadLevel">loadLevel</a></li><li><a href="global.html#locateK6Script">locateK6Script</a></li><li><a href="global.html#maskDeep">maskDeep</a></li><li><a href="global.html#maskFile">maskFile</a></li><li><a href="global.html#maskSecrets">maskSecrets</a></li><li><a href="global.html#maskUrlDef">maskUrlDef</a></li><li><a href="global.html#namesOf">namesOf</a></li><li><a href="global.html#normOpt">normOpt</a></li><li><a href="global.html#pidOfPort">pidOfPort</a></li><li><a href="global.html#procStat">procStat</a></li><li><a href="global.html#ratio">ratio</a></li><li><a href="global.html#readError">readError</a></li><li><a href="global.html#readKey">readKey</a></li><li><a href="global.html#readSummary">readSummary</a></li><li><a href="global.html#releaseAll">releaseAll</a></li><li><a href="global.html#runK6">runK6</a></li><li><a href="global.html#savePending">savePending</a></li><li><a href="global.html#snapProcs">snapProcs</a></li><li><a href="global.html#startSampler">startSampler</a></li><li><a href="global.html#summarizeScenario">summarizeScenario</a></li><li><a href="global.html#timersOf">timersOf</a></li><li><a href="global.html#validateScenario">validateScenario</a></li><li><a href="global.html#writeError">writeError</a></li></ul>
     
 </nav>
 
@@ -51,17 +51,17 @@ import fs from 'node:fs'
 import path from 'node:path'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import fsReadJson from 'wsemi/src/fsReadJson.mjs'
+import fsReadText from 'wsemi/src/fsReadText.mjs'
+import fsExists from 'wsemi/src/fsExists.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import chkPath from 'wsemi/src/chkPath.mjs'
 import { GATE_METRICS } from './config.mjs'
+import { readError } from './scenario.mjs'
 import { listSnapErrors } from './procStat.mjs'
+import { g, ms, pad, padL } from './fmt.mjs'
 
 
-const ms = (v) => (v === null || v === undefined) ? '-' : (v >= 1000 ? (v / 1000).toFixed(2) + 's' : Math.round(v) + 'ms')
-const pad = (s, n) => String(s).padEnd(n)
-const padL = (s, n) => String(s).padStart(n)
 const pct = (v) => ((v || 0) * 100).toFixed(2) + '%'
-const g = (m, k, s) => (m[k] &amp;&amp; m[k].values) ? m[k].values[s] : null
 
 
 /**
@@ -96,7 +96,7 @@ export function loadLevel(fd) {
     if (!data || typeof data !== 'object') return null
     const sys = fsReadJson(path.join(fd, 'sys.json')).success ?? null
     const fpLog = path.join(fd, 'k6.log')
-    return { fd, data, m: data.metrics || {}, sys, fpLog: fs.existsSync(fpLog) ? fpLog : '' }
+    return { fd, data, m: data.metrics || {}, sys, fpLog: fsExists(fpLog) ? fpLog : '' }
 }
 
 
@@ -147,11 +147,13 @@ export function failedChecks(data) {
  * 由k6.log統計失敗請求之筆數、型態與逐秒分佈
  *
  * @param {String} fpLog 輸入k6.log路徑字串
- * @returns {Object|null} 回傳{n,first,kp,kinds}，無檔案則回傳null
+ * @returns {Object|null} 回傳{n,first,kp,kinds}，無檔案則回傳null；有項目而讀取失敗(如為資料夾、無權限)者拋「無法讀取 k6.log: &lt;錯誤碼>」(不帶路徑，保留code)
  */
 export function failStat(fpLog) {
-    if (!fpLog || !fs.existsSync(fpLog)) return null
-    const lines = fs.readFileSync(fpLog, 'utf8').replace(/\r/g, '\n').split('\n')
+    if (!fpLog || !fsExists(fpLog)) return null
+    const rLog = fsReadText(fpLog)
+    if (rLog.error) throw readError('k6.log', rLog.error)
+    const lines = rLog.success.replace(/\r/g, '\n').split('\n')
     let cur = ''
     let curVu = ''
     const kp = {}
@@ -242,7 +244,7 @@ export function buildReport(fpIn, opt = {}) {
     const fpMeta = isFile ? '' : path.join(fpIn, 'meta.json')
     let meta = {}
     let metaBad = false
-    if (fpMeta &amp;&amp; fs.existsSync(fpMeta)) {
+    if (fpMeta &amp;&amp; fsExists(fpMeta)) {
         const r = fsReadJson(fpMeta)
         if (!r.error &amp;&amp; isobj(r.success)) meta = r.success
         else metaBad = true
@@ -407,7 +409,7 @@ export function buildReport(fpIn, opt = {}) {
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 15 2026 10:31:11 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 16 2026 12:56:59 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

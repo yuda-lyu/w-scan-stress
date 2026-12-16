@@ -11,6 +11,8 @@
 import { strict as assert } from 'assert'
 import fs from 'fs'
 import path from 'path'
+import { pathToFileURL } from 'url'
+import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import { locateK6Script, k6Version, runK6, gateTriggered } from '../src/k6.mjs'
 import { collectSecrets } from '../src/scenario.mjs'
 import { tapSpawn, captureConsole } from './tools/spawnTap.mjs'
@@ -37,6 +39,90 @@ describe('k6: locateK6Script、k6Version', function () {
         assert.equal(path.basename(fp), 'k6Scenario.js')
         assert.ok(path.isAbsolute(fp))
         assert.ok(fs.existsSync(fp))
+    })
+
+    //於指定資料夾放 src 內 k6.mjs 與其相對匯入之副本並載入, 使 locateK6Script 以該資料夾為「本檔位置」
+    const loadAt = async (dir) => {
+        fs.mkdirSync(dir, { recursive: true })
+        for (const n of ['k6.mjs', 'config.mjs', 'scenario.mjs']) {
+            fs.copyFileSync(path.resolve('./src', n), path.join(dir, n))
+        }
+        return import(pathToFileURL(path.join(dir, 'k6.mjs')).href)
+    }
+
+    it('locateK6Script: 只認檔案, 同名資料夾不當成腳本(src 內與 dist 內兩種位置)', async function () {
+        //對照: src 內有真檔案時回傳之
+        let d1 = path.join(fd, 'loc1', 'src')
+        fs.mkdirSync(d1, { recursive: true })
+        fs.copyFileSync(path.resolve('./src/k6Scenario.js'), path.join(d1, 'k6Scenario.js'))
+        assert.equal(path.resolve((await loadAt(d1)).locateK6Script()), path.join(d1, 'k6Scenario.js'))
+
+        //規則: src 內之 k6Scenario.js 為資料夾(非檔案)時不採用, 兩個候選皆非檔案即拋「找不到 k6 腳本」
+        let d2 = path.join(fd, 'loc2', 'src')
+        fs.mkdirSync(path.join(d2, 'k6Scenario.js'), { recursive: true })
+        let m2 = await loadAt(d2)
+        assert.throws(() => m2.locateK6Script(), /找不到 k6 腳本/)
+
+        //規則: 自 dist 執行時, dist 內同名資料夾不採用, 改取 ../src 之檔案
+        let d3 = path.join(fd, 'loc3', 'dist')
+        fs.mkdirSync(path.join(d3, 'k6Scenario.js'), { recursive: true })
+        fs.mkdirSync(path.join(fd, 'loc3', 'src'), { recursive: true })
+        fs.copyFileSync(path.resolve('./src/k6Scenario.js'), path.join(fd, 'loc3', 'src', 'k6Scenario.js'))
+        let m3 = await loadAt(d3)
+        assert.equal(path.resolve(m3.locateK6Script()), path.join(fd, 'loc3', 'src', 'k6Scenario.js'))
+    })
+
+    it('locateK6Script: k6Scenario.js 為檔案之連結時照常採用(此機無建立符號連結之權限時不驗此項)', async function () {
+        let d4 = path.join(fd, 'loc4', 'src')
+        fs.mkdirSync(d4, { recursive: true })
+        let real = path.join(fd, 'loc4', 'real.js')
+        fs.copyFileSync(path.resolve('./src/k6Scenario.js'), real)
+        try {
+            fs.symlinkSync(real, path.join(d4, 'k6Scenario.js'), 'file')
+        }
+        catch (err) {
+            if (err.code === 'EPERM' || err.code === 'EACCES') {
+                console.log('      (此機無建立符號連結之權限, 略過連結部分之驗證)')
+                return
+            }
+            throw err
+        }
+        //規則: 連結(含指向檔案者)跟進判定, 與原 fs.existsSync 一致
+        assert.equal(path.resolve((await loadAt(d4)).locateK6Script()), path.join(d4, 'k6Scenario.js'))
+    })
+
+    it('locateK6Script: 以替身使 lstat 回報該檔為連結(statSync 仍指向檔案)時仍採用(不依賴建立符號連結之權限)', async function () {
+        let d5 = path.join(fd, 'loc5', 'src')
+        fs.mkdirSync(d5, { recursive: true })
+        let fp = path.join(d5, 'k6Scenario.js')
+        fs.copyFileSync(path.resolve('./src/k6Scenario.js'), fp)
+        let m5 = await loadAt(d5)
+        let origL = fs.lstatSync
+        //替身: 對該路徑之 lstat 回報為符號連結(不是一般檔案), 其餘照舊; stat(跟進連結)仍為真檔案之狀態
+        fs.lstatSync = function (p, ...rest) {
+            let s = origL.call(fs, p, ...rest)
+            if (s && typeof p === 'string' && path.resolve(p) === fp) {
+                return new Proxy(s, {
+                    get: (t, k) => {
+                        if (k === 'isFile') return () => false
+                        if (k === 'isSymbolicLink') return () => true
+                        let v = Reflect.get(t, k, t)
+                        return typeof v === 'function' ? v.bind(t) : v
+                    },
+                })
+            }
+            return s
+        }
+        try {
+            //夾具前提: 不跟進連結時此檔不被認作一般檔案, 跟進連結時是
+            assert.equal(fsIsFile(fp), false)
+            assert.equal(fsIsFile(fp, { followLink: true }), true)
+            //規則: 腳本為連結(所指為檔案)時照常採用, 與原 fs.existsSync 一致(fsIsFile 須帶 followLink)
+            assert.equal(path.resolve(m5.locateK6Script()), fp)
+        }
+        finally {
+            fs.lstatSync = origL
+        }
     })
 
     it('k6Version: 不存在或不可執行即拋錯並指出路徑', async function () {

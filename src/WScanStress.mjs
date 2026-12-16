@@ -19,11 +19,13 @@ import isobj from 'wsemi/src/isobj.mjs'
 import chkPath from 'wsemi/src/chkPath.mjs'
 import delay from 'wsemi/src/delay.mjs'
 import fsWriteTextAtomic from 'wsemi/src/fsWriteTextAtomic.mjs'
+import fsDeleteFileSafe from 'wsemi/src/fsDeleteFileSafe.mjs'
+import fsExists from 'wsemi/src/fsExists.mjs'
 import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
 import getClearPathName from 'wsemi/src/getClearPathName.mjs'
 import { normOpt, readKey } from './config.mjs'
 import ensureBins from './ensureBins.mjs'
-import { validateScenario, summarizeScenario, collectSecrets, maskSecrets, maskDeep, maskFile, releaseAll, writeError } from './scenario.mjs'
+import { validateScenario, summarizeScenario, collectSecrets, maskSecrets, maskDeep, maskFile, releaseAll, writeError, errReason } from './scenario.mjs'
 import { locateK6Script, k6Version, runK6, gateTriggered } from './k6.mjs'
 import { snapProcs, listSnapErrors, startSampler } from './procStat.mjs'
 import { buildReport } from './report.mjs'
@@ -244,7 +246,7 @@ async function WScanStress(fdOut, opt = {}) {
     //1) k6, 取得後確認可執行(不可執行即於取 session 前拋錯)
     let k6Exe = k6Path ? resolve(k6Path) : ''
     if (k6Exe) {
-        if (!fs.existsSync(k6Exe)) throw new Error(`指定之 k6 不存在:${k6Exe}`)
+        if (!fsExists(k6Exe)) throw new Error(`指定之 k6 不存在:${k6Exe}`)
     }
     else {
         //k6.exe 經 ensureBins 取得(快取 → 鏡像 → k6 官方發布之版本標籤網址, 皆以清單之 sha256 與大小校驗); 取不到即於取 session 之前拋錯
@@ -277,6 +279,16 @@ async function WScanStress(fdOut, opt = {}) {
     }
     log(`  結果資料夾：${fdRun}`)
 
+    //釋放 ss, 未能釋放者存檔(含 session 之值, 須另行處理)並回傳; opt.fpPending 無法寫入時改存結果資料夾內, 避免 session 遺失
+    const releaseAndSave = async (ss, secretsOfSs) => {
+        const rest = await releaseAll(releaseSessions, ss, secretsOfSs, log)
+        log(`已釋放 ${Math.max(0, ss.length - rest.length)}/${ss.length} 個 session`)
+        if (rest.length > 0) {
+            savePending(rest, [fpPending ? resolve(fpPending) : '', join(fdRun, 'sessions_pending.json')].filter((fp, i, a) => fp && a.indexOf(fp) === i), log)
+        }
+        return rest
+    }
+
     //2) session 與情境, 寫入清單檔(含 session 之值, 結束即刪)
     const nVus = Math.max(...levels)
     let sessions = null
@@ -286,8 +298,20 @@ async function WScanStress(fdOut, opt = {}) {
         if (!Array.from(sessions).every(isobj)) throw new Error('opt.getSessions 須回傳 session 物件之陣列')
     }
     catch (err) {
+        //回傳之陣列混有非物件者: 其中之 session 物件已取得, 仍須釋放(不遮蓋原始錯誤)
+        const got = Array.isArray(sessions) ? Array.from(sessions).filter(isobj) : []
+        if (releaseSessions && got.length > 0) {
+            let sec = []
+            try {
+                sec = collectSecrets(got)
+            }
+            catch {
+                //session 取值拋錯: 無遮蔽清單仍須釋放
+            }
+            await releaseAndSave(got, sec)
+        }
         try {
-            fs.rmdirSync(fdRun) //尚未寫入任何檔案, 移除空的結果資料夾
+            fs.rmdirSync(fdRun) //無未釋放之 session 存檔者為空, 移除
         }
         catch {
             //非空或已被占用則保留
@@ -302,8 +326,6 @@ async function WScanStress(fdOut, opt = {}) {
     let meta = null
     //meta.json 原子寫入(wsemi fsWriteTextAtomic: 同夾暫存檔後改名取代), 中途中止不留半份; 回 null 或失敗原因(成敗以 error 判, 不以訊息是否為空判)
     const writeMeta = () => fsWriteTextAtomic(fpMeta, JSON.stringify(maskDeep(meta, secrets), null, 2)).error ?? null
-    //reasonOf, 由wsemi寫入結果之error取原因(字串原文或錯誤碼, 不帶路徑)
-    const reasonOf = (e) => (typeof e === 'string' ? e : (e && e.code ? e.code : '寫入失敗'))
     try {
         //遮蔽清單於 try 內取得(session 取值拋錯亦須釋放)
         secrets = collectSecrets(sessions)
@@ -311,7 +333,10 @@ async function WScanStress(fdOut, opt = {}) {
         const manifest = JSON.stringify({ sessions, scenario: sc })
         //清單檔內之值(經 toJSON、取值函數者)即 k6 讀到之值, 併入遮蔽清單
         secrets = collectSecrets([...JSON.parse(manifest).sessions, ...sessions])
-        fs.writeFileSync(fpMf, manifest, 'utf8')
+        //清單檔原子寫入(含 session 之值; 寫入失敗者暫存檔由 wsemi 清除, 清不掉者記錄其路徑; 上層資料夾須已存在, 不重建被外力刪除者); 失敗即拋錯(不帶路徑), 由 finally 釋放 session
+        const rMf = fsWriteTextAtomic(fpMf, manifest, { createParent: false })
+        for (const x of rMf.leftovers ?? []) log(`無法刪除清單檔之暫存檔 ${x.fp}(含 session 之值), 請手動刪除: ${errReason(x.error, '刪除失敗')}`)
+        if (rMf.error) throw writeError('.manifest.json', rMf.error)
 
         //meta(不含 session 之值), 使用方之資訊可於取得 session 與情境後產生
         const metaUser = typeof metaIn === 'function' ? await metaIn.call(opt, { sessions, scenario: sc }) : metaIn
@@ -381,7 +406,8 @@ async function WScanStress(fdOut, opt = {}) {
             const sec = (Date.now() - t0) / 1000
             const procAfter = snapProcs(procPorts)
             for (const s of listSnapErrors(procAfter)) log(`施壓後查詢監聽行程失敗(該行程之資源不記錄) ${s}`)
-            fs.writeFileSync(join(fdLevel, 'sys.json'), JSON.stringify({ sec, samples, procBefore, procAfter }, null, 1), 'utf8')
+            const eSys = fsWriteTextAtomic(join(fdLevel, 'sys.json'), JSON.stringify({ sec, samples, procBefore, procAfter }, null, 1), { createParent: false }).error
+            if (eSys) throw writeError('sys.json', eSys)
             const gt = gateTriggered(fpSummary)
             rLevels.push({ vus, code, gate: gt })
             log(`\nk6 結束 exit=${code}(0=全部門檻通過, 99=有門檻未過或被安全閘中止)`)
@@ -399,26 +425,18 @@ async function WScanStress(fdOut, opt = {}) {
     finally {
         //4) 刪清單檔, 釋放 session; 未能釋放者留檔(含 session 之值), 須另行處理
         //   各項獨立進行: 任一項失敗只記錄, 不阻斷其餘項目(尤其是釋放 session), 也不遮蓋 try 區塊之原始錯誤
-        try {
-            fs.rmSync(fpMf, { force: true })
-        }
-        catch (err) {
-            log(`無法刪除清單檔 ${fpMf}(含 session 之值), 請手動刪除: ${err.message}`)
-        }
+        //   清單檔以 wsemi fsDeleteFileSafe 刪除(回結果物件、不拋錯; 不存在者視為成功, 被他行程占用者有上限重試)
+        const eDel = fsDeleteFileSafe(fpMf).error
+        if (eDel) log(`無法刪除清單檔 ${fpMf}(含 session 之值), 請手動刪除: ${errReason(eDel, '刪除失敗')}`)
         if (releaseSessions) {
-            pending = await releaseAll(releaseSessions, sessions, secrets, log)
-            log(`已釋放 ${Math.max(0, sessions.length - pending.length)}/${sessions.length} 個 session`)
-            if (pending.length > 0) {
-                //opt.fpPending 無法寫入時改存結果資料夾內, 避免 session 遺失
-                savePending(pending, [fpPending ? resolve(fpPending) : '', join(fdRun, 'sessions_pending.json')].filter((fp, i, a) => fp && a.indexOf(fp) === i), log)
-            }
+            pending = await releaseAndSave(sessions, secrets)
         }
         if (meta) {
             //寫入失敗由 writeMeta 之回傳判定; 引數之序列化(含使用方之 meta 值)仍可能同步拋錯, 故須保留 try/catch(不使整輪結果遺失、不遮蓋原始錯誤)
             try {
                 meta.nReleased = releaseSessions ? Math.max(0, sessions.length - pending.length) : 0
                 const e2 = writeMeta()
-                if (e2) log(`無法更新 meta.json: ${reasonOf(e2)}`)
+                if (e2) log(`無法更新 meta.json: ${errReason(e2)}`)
             }
             catch (err) {
                 log(maskSecrets(`無法更新 meta.json: ${getErrorMessage(err)}`, secrets))
@@ -428,7 +446,8 @@ async function WScanStress(fdOut, opt = {}) {
 
     //報告(彙總內之名稱等可能含 session 之值, 遮蔽後存檔與回傳)
     const report = maskSecrets(buildReport(fdRun), secrets)
-    fs.writeFileSync(join(fdRun, 'report.txt'), report, 'utf8')
+    const eRep = fsWriteTextAtomic(join(fdRun, 'report.txt'), report, { createParent: false }).error
+    if (eRep) throw writeError('report.txt', eRep)
     log(report)
     log('════════════════════════════════════════════')
     log(` 完成! 報告: ${join(fdRun, 'report.txt')}`)

@@ -290,6 +290,23 @@ describe('report: 無請求或無結果', function () {
         assert.equal(r.first, '(進度行之前)')
     })
 
+    it('failStat: 進度行與失敗行以 \\r 相接(k6 之進度列以 \\r 覆寫): 逐段切開, 各失敗歸入其前之進度時點', function () {
+        let fp = path.join(fd, 'cr.log')
+        let bad = (u) => `time="2026-10-18T19:12:20+08:00" level=warning msg="Request Failed" error="Get \\"http://127.0.0.1:1/${u}\\": timeout"`
+        fs.writeFileSync(fp, [
+            'users   [ 10% ] 10/10 VUs  0m20.0s/3m30.0s',
+            bad('x'),
+            'users   [ 20% ] 20/20 VUs  0m40.0s/3m30.0s',
+            bad('y'),
+        ].join('\r'), 'utf8')
+        let r = failStat(fp)
+        //規則: k6 之進度列以 \r 相接而無 \n; 逐段切開後, 每筆失敗歸入其前最近之進度時點(含 VU 數), 首次取第一筆之時點
+        assert.equal(r.n, 2)
+        assert.equal(r.first, '0m20.0s (10/10 VUs)')
+        assert.deepStrictEqual(r.kp, { '0m20.0s': 1, '0m40.0s': 1 })
+        assert.deepStrictEqual(r.kinds, { 'Get <網址>: timeout': 2 })
+    })
+
     it('資料夾內無任何一級之彙總: 報告註明並指向 k6.log', function () {
         let t = buildReport(fd)
         //規則: 有 smoke 之彙總者照列
@@ -335,6 +352,16 @@ describe('report: 級距不完整、損毀與排序', function () {
         let L = loadLevel(lv)
         assert.equal(L.sys, null)
         assert.ok(L.m.http_reqs)
+    })
+
+    it('loadLevel: 彙總為空物件(無 metrics 鍵): 回傳該級而非 null, m 為空物件', function () {
+        let lv = put('vus010')
+        fs.writeFileSync(path.join(lv, 'summary.json'), '{}', 'utf8')
+        let L = loadLevel(lv)
+        //規則: 彙總為物件即有結果; 缺 metrics 者其指標視為空(m 為 {}), 供報告列 0 與 - 而不拋錯
+        assert.ok(L !== null)
+        assert.deepStrictEqual(L.m, {})
+        assert.doesNotThrow(() => buildReport(fd))
     })
 
     it('某級無彙總或彙總損毀: 仍列出該級並指向 k6.log, 其餘級照列, 不拋錯', function () {
@@ -443,6 +470,38 @@ describe('report: 讀檔訊息與 meta 損毀', function () {
         assert.equal(err.message, '無法讀取 fpIn 指定之結果: ENOENT')
     })
 
+    it('k6.log: 不存在回 null; 項目存在而讀不到(為資料夾)拋固定訊息加錯誤碼, 不帶路徑, 不當成不存在', function () {
+        //規則: 無檔案則回傳 null(不拋錯)
+        assert.equal(failStat(path.join(fd, 'no-such.log')), null)
+        let dir = path.join(fd, 'asdir.log')
+        fs.mkdirSync(dir)
+        let err = null
+        try {
+            failStat(dir)
+        }
+        catch (e) {
+            err = e
+        }
+        //規則: 有項目而讀取失敗者拋「無法讀取 k6.log: <錯誤碼>」(保留 code, 不帶 Node 原生訊息之路徑, V20), 不靜默略過
+        assert.ok(err, 'should throw')
+        assert.equal(err.message, '無法讀取 k6.log: EISDIR')
+        assert.equal(err.code, 'EISDIR')
+        //規則: 同上經 buildReport(某級之 k6.log 為資料夾); 該級之 fpLog 仍記為存在
+        let lv = path.join(fd, path.basename(fdLevel))
+        let fpLog = path.join(lv, 'k6.log')
+        let orig = fs.readFileSync(fpLog)
+        fs.rmSync(fpLog)
+        fs.mkdirSync(fpLog)
+        try {
+            assert.equal(loadLevel(lv).fpLog, fpLog)
+            assert.throws(() => buildReport(fd), { message: '無法讀取 k6.log: EISDIR' })
+        }
+        finally {
+            fs.rmSync(fpLog, { recursive: true, force: true })
+            fs.writeFileSync(fpLog, orig)
+        }
+    })
+
     it('結果夾之 meta.json 損毀、空檔、null: 不拋, 加註記列, 各級照列', function () {
         let fpMeta = path.join(fd, 'meta.json')
         let orig = fs.readFileSync(fpMeta)
@@ -462,6 +521,25 @@ describe('report: 讀檔訊息與 meta 損毀', function () {
                 assert.ok(t.includes('=== 各級總覽 ==='), v)
                 assert.ok(/^10人\s/m.test(t), v)
             }
+        }
+        finally {
+            fs.writeFileSync(fpMeta, orig)
+        }
+    })
+
+    it('結果夾無 meta.json: 不加註記列, 不拋錯, 各級照列(只有存在而損毀者才加註記)', function () {
+        let fpMeta = path.join(fd, 'meta.json')
+        let orig = fs.readFileSync(fpMeta)
+        fs.rmSync(fpMeta)
+        try {
+            let t = ''
+            assert.doesNotThrow(() => {
+                t = buildReport(fd)
+            })
+            //規則: meta.json 不存在(未寫入)非損毀, 不加註記列; 僅「存在而讀不到或非物件」才加註記
+            assert.ok(!t.includes('meta.json 無法讀取'), t)
+            assert.ok(t.includes('=== 各級總覽 ==='))
+            assert.ok(/^10人\s/m.test(t), t)
         }
         finally {
             fs.writeFileSync(fpMeta, orig)

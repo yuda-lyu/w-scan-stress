@@ -23,17 +23,14 @@ export function pidOfPort(port, opt = {}) {
         throw new Error(`port 須為 1~65535 之整數:${String(port)}`)
     }
     const p = cint(port)
-    //失敗之原因僅由 onTrace 之 settle 事件取得(同步版回傳 null 而不拋錯)
-    let msg = ''
-    const pids = execProcessPortPidsSync(p, {
+    //returnDetail: 回傳 { ok, pids, msg, ... }, 失敗之原因取其 msg(同步版預設回傳 null 而不帶原因)
+    const r = execProcessPortPidsSync(p, {
         exec: opt.exec,
         platform: opt.platform,
-        onTrace: (e) => {
-            if (e.type === 'settle' && !e.ok) msg = e.msg
-        },
+        returnDetail: true,
     })
-    if (pids === null) throw new Error(msg || `port[${p}] listener query failed`)
-    return pids
+    if (!r || !r.ok) throw new Error((r && r.msg) || `port[${p}] listener query failed`)
+    return r.pids
 }
 
 

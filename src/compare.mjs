@@ -5,12 +5,9 @@ import chkPath from 'wsemi/src/chkPath.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import { GATE_METRICS } from './config.mjs'
 import { namesOf, timersOf, readSummary } from './report.mjs'
+import { g, ms, pad, padL } from './fmt.mjs'
 
 
-const g = (m, k, s) => (m[k] && m[k].values) ? m[k].values[s] : null
-const ms = (v) => (v === null || v === undefined) ? '-' : (v >= 1000 ? (v / 1000).toFixed(2) + 's' : Math.round(v) + 'ms')
-const pad = (s, n) => String(s).padEnd(n)
-const padL = (s, n) => String(s).padStart(n)
 const uniq = (a, b) => [...new Set([...a, ...b])]
 
 

@@ -1,14 +1,18 @@
 // 情境(scenario)與 session:使用方傳入之請求動線, 格式見 k6Scenario.js 之說明; 本模組檢查其格式、摘要其內容,
 // 並處理 session: 遮蔽日誌與 meta 中 session 之值、釋放 session(釋放失敗不遮蓋呼叫端之錯誤, 也不遺失 session)
-import fs from 'node:fs'
+import { basename } from 'node:path'
 import isobj from 'wsemi/src/isobj.mjs'
+import isb64 from 'wsemi/src/isb64.mjs'
+import fsExists from 'wsemi/src/fsExists.mjs'
+import fsReadText from 'wsemi/src/fsReadText.mjs'
+import fsWriteTextAtomic from 'wsemi/src/fsWriteTextAtomic.mjs'
 import genDiagStreamMasker from 'wsemi/src/genDiagStreamMasker.mjs'
 import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
 import { RESERVED_METRICS } from './config.mjs'
 
 
-// k6 之 b64decode(標準編碼)接受之字串: 4 字元一組, 末組可為 2 字元加 == 或 3 字元加 =, 空字串亦可
-const B64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
+// k6 之 b64decode(標準編碼)接受之字串: 4 字元一組, 末組可為 2 字元加 == 或 3 字元加 =, 空字串亦可; 即 wsemi 之 isb64(v, { padded: true })(非字串回傳 false)
+const isB64 = (v) => isb64(v, { padded: true })
 const isNum = (v, min) => typeof v === 'number' && Number.isFinite(v) && v >= min
 const isPosInt = (v) => Number.isInteger(v) && v > 0
 
@@ -17,6 +21,24 @@ const dense = (a) => Array.from(a)
 
 // equals 須可序列化且可用 === 比較: 字串、有限數字、布林或 null(undefined 於序列化時消失, 缺值會變成「缺少的欄位等於缺值」而通過)
 const isEq = (v) => v === null || typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))
+
+
+//codeOf, wsemi 檔案函數結果之 error(Error)所帶之錯誤碼, 無則 ''
+const codeOf = (e) => (e && typeof e === 'object' && e.code ? e.code : '')
+
+
+/**
+ * 由wsemi檔案函數(fsWriteTextAtomic、fsReadText、fsDeleteFileSafe)結果之error取失敗原因
+ *
+ * error為字串(wsemi之固定說明)時用其原文，為Error時用其錯誤碼，無錯誤碼則用fallback；不帶路徑(規範V20)。寫入、讀取之錯誤訊息(writeError、readError)與刪除之記錄訊息共用
+ *
+ * @param {*} e 輸入wsemi結果之error(字串或Error)
+ * @param {String} [fallback='寫入失敗'] 輸入無錯誤碼時之原因字串，預設'寫入失敗'
+ * @returns {String} 回傳原因字串
+ */
+export function errReason(e, fallback = '寫入失敗') {
+    return typeof e === 'string' ? e : (codeOf(e) || fallback)
+}
 
 
 /**
@@ -29,10 +51,25 @@ const isEq = (v) => v === null || typeof v === 'string' || typeof v === 'boolean
  * @returns {Error} 回傳帶訊息與code(code有值時)之錯誤物件
  */
 export function writeError(what, e) {
-    const isStr = typeof e === 'string'
-    const code = !isStr && e && typeof e === 'object' && e.code ? e.code : ''
-    const reason = isStr ? e : (code || '寫入失敗')
-    const err = new Error(`無法寫入 ${what}: ${reason}`)
+    const err = new Error(`無法寫入 ${what}: ${errReason(e)}`)
+    const code = typeof e === 'string' ? '' : codeOf(e)
+    if (code) err.code = code
+    return err
+}
+
+
+/**
+ * 由讀檔(wsemi fsReadText)之失敗原因組出錯誤訊息
+ *
+ * 訊息為「無法讀取 <目標>: <原因>」, 不帶路徑(規範 V20); 原因為字串時用其原文, 為 Error 時用其錯誤碼(無則「讀取失敗」); 錯誤碼保留於回傳錯誤之 code
+ *
+ * @param {String} what 輸入讀取目標之名稱字串(如'k6.log')
+ * @param {*} e 輸入wsemi讀取結果之error(字串或Error)
+ * @returns {Error} 回傳帶訊息與code(code有值時)之錯誤物件
+ */
+export function readError(what, e) {
+    const err = new Error(`無法讀取 ${what}: ${errReason(e, '讀取失敗')}`)
+    const code = typeof e === 'string' ? '' : codeOf(e)
     if (code) err.code = code
     return err
 }
@@ -54,12 +91,12 @@ export function validateScenario(sc) {
     const bodies = sc.bodies || {}
     const bodiesPerVu = sc.bodiesPerVu || {}
     for (const k of Object.keys(bodies)) {
-        if (typeof bodies[k] !== 'string' || !B64_RE.test(bodies[k])) throw new Error(`bodies.${k} 須為 base64 字串(標準編碼, 含補齊之 =)`)
+        if (!isB64(bodies[k])) throw new Error(`bodies.${k} 須為 base64 字串(標準編碼, 含補齊之 =)`)
     }
     for (const k of Object.keys(bodiesPerVu)) {
         if (!Array.isArray(bodiesPerVu[k]) || bodiesPerVu[k].length === 0) throw new Error(`bodiesPerVu.${k} 須為非空陣列`)
         dense(bodiesPerVu[k]).forEach((b, i) => {
-            if (typeof b !== 'string' || !B64_RE.test(b)) throw new Error(`bodiesPerVu.${k}[${i}] 須為 base64 字串(標準編碼, 含補齊之 =)`)
+            if (!isB64(b)) throw new Error(`bodiesPerVu.${k}[${i}] 須為 base64 字串(標準編碼, 含補齊之 =)`)
         })
     }
     const ckReq = (r, where) => {
@@ -222,18 +259,22 @@ export function maskDeep(v, secrets) {
 
 
 /**
- * 遮蔽檔案內容中之session值(原地改寫)，檔案不存在則略過
+ * 遮蔽檔案內容中之session值(原子改寫: 先寫同夾暫存檔再改名取代，不就地改寫)，檔案不存在則略過
+ *
+ * 無須遮蔽者不改寫；讀取或寫入失敗即拋錯(不靜默：檔案內容可能仍含session之值)，訊息為「無法讀取(寫入) <檔名>: <原因>」，不帶路徑，錯誤碼保留於code；寫入失敗時原檔維持原內容、不留暫存檔
  *
  * @param {String} fp 輸入檔案路徑字串
  * @param {Array} secrets 輸入collectSecrets之結果
  * @returns {Boolean} 回傳是否有改寫布林值
  */
 export function maskFile(fp, secrets) {
-    if (!fs.existsSync(fp)) return false
-    const t = fs.readFileSync(fp, 'utf8')
-    const m = maskSecrets(t, secrets)
-    if (m === t) return false
-    fs.writeFileSync(fp, m, 'utf8')
+    if (!fsExists(fp)) return false
+    const r = fsReadText(fp)
+    if (r.error) throw readError(basename(fp), r.error)
+    const m = maskSecrets(r.success, secrets)
+    if (m === r.success) return false
+    const w = fsWriteTextAtomic(fp, m)
+    if (w.error) throw writeError(basename(fp), w.error)
     return true
 }
 

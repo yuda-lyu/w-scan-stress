@@ -4,17 +4,17 @@ import fs from 'node:fs'
 import path from 'node:path'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import fsReadJson from 'wsemi/src/fsReadJson.mjs'
+import fsReadText from 'wsemi/src/fsReadText.mjs'
+import fsExists from 'wsemi/src/fsExists.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import chkPath from 'wsemi/src/chkPath.mjs'
 import { GATE_METRICS } from './config.mjs'
+import { readError } from './scenario.mjs'
 import { listSnapErrors } from './procStat.mjs'
+import { g, ms, pad, padL } from './fmt.mjs'
 
 
-const ms = (v) => (v === null || v === undefined) ? '-' : (v >= 1000 ? (v / 1000).toFixed(2) + 's' : Math.round(v) + 'ms')
-const pad = (s, n) => String(s).padEnd(n)
-const padL = (s, n) => String(s).padStart(n)
 const pct = (v) => ((v || 0) * 100).toFixed(2) + '%'
-const g = (m, k, s) => (m[k] && m[k].values) ? m[k].values[s] : null
 
 
 /**
@@ -49,7 +49,7 @@ export function loadLevel(fd) {
     if (!data || typeof data !== 'object') return null
     const sys = fsReadJson(path.join(fd, 'sys.json')).success ?? null
     const fpLog = path.join(fd, 'k6.log')
-    return { fd, data, m: data.metrics || {}, sys, fpLog: fs.existsSync(fpLog) ? fpLog : '' }
+    return { fd, data, m: data.metrics || {}, sys, fpLog: fsExists(fpLog) ? fpLog : '' }
 }
 
 
@@ -100,11 +100,13 @@ export function failedChecks(data) {
  * 由k6.log統計失敗請求之筆數、型態與逐秒分佈
  *
  * @param {String} fpLog 輸入k6.log路徑字串
- * @returns {Object|null} 回傳{n,first,kp,kinds}，無檔案則回傳null
+ * @returns {Object|null} 回傳{n,first,kp,kinds}，無檔案則回傳null；有項目而讀取失敗(如為資料夾、無權限)者拋「無法讀取 k6.log: <錯誤碼>」(不帶路徑，保留code)
  */
 export function failStat(fpLog) {
-    if (!fpLog || !fs.existsSync(fpLog)) return null
-    const lines = fs.readFileSync(fpLog, 'utf8').replace(/\r/g, '\n').split('\n')
+    if (!fpLog || !fsExists(fpLog)) return null
+    const rLog = fsReadText(fpLog)
+    if (rLog.error) throw readError('k6.log', rLog.error)
+    const lines = rLog.success.replace(/\r/g, '\n').split('\n')
     let cur = ''
     let curVu = ''
     const kp = {}
@@ -195,7 +197,7 @@ export function buildReport(fpIn, opt = {}) {
     const fpMeta = isFile ? '' : path.join(fpIn, 'meta.json')
     let meta = {}
     let metaBad = false
-    if (fpMeta && fs.existsSync(fpMeta)) {
+    if (fpMeta && fsExists(fpMeta)) {
         const r = fsReadJson(fpMeta)
         if (!r.error && isobj(r.success)) meta = r.success
         else metaBad = true

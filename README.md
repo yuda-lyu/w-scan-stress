@@ -212,7 +212,7 @@ test()
 #### session 與遮蔽
 各 session 為一個物件，其值以 `{{鍵}}` 代入請求；第 i 位虛擬使用者取第 `(i - 1) % 長度` 個。含 session 之清單檔於結束時刪除；長度 8 以上之 session 值（含寫入清單檔、即 k6 實際讀到之值，及其 JSON 一、兩層跳脫形，如 k6 失敗請求日誌中之網址）遮蔽為 `<鍵>`：k6 之 stdout／stderr 各經 wsemi 之 `genDiagStreamMasker` 逐列遮蔽後寫入 k6.log 與主控台（跨塊之值整段遮蔽，兩串流不互相插入列中），meta.json 與 report.txt 亦遮蔽（鍵名超過 62 字元或含控制字元者以 `***` 取代）。只遮 session 之值，不依樣式另遮其他文字。summary.json 與 sys.json 為 k6 與取樣之原始結果，不另遮蔽。
 
-取得 session 後任何失敗（情境格式有誤、k6 執行失敗等）皆會呼叫 `releaseSessions`，其拋錯不會遮蓋原本的錯誤。執行中以 Ctrl+C 等方式強制終止行程時則無法釋放，且結果資料夾內的 `.manifest.json`（含 session 之值）會留存，須自行處理。
+取得 session 後任何失敗（情境格式有誤、k6 執行失敗等）皆會呼叫 `releaseSessions`，其拋錯不會遮蓋原本的錯誤；`getSessions` 回傳之陣列混有非物件者時，其中之 session 物件先釋放再拒絕。執行中以 Ctrl+C 等方式強制終止行程時則無法釋放，且結果資料夾內的 `.manifest.json`（含 session 之值；恰於寫入途中被終止者為 `.manifest.json.<編號>.tmp`）會留存，須自行處理。
 
 #### 外部執行檔
 本套件執行時需要下列外部執行檔，不含於 npm 包（npm 包內只有清單 `bin/manifest.json`）：
@@ -225,6 +225,7 @@ k6 為單一執行檔，不需安裝；k6 腳本（`src/k6Scenario.js`）不引�
 
 - 首次使用（不給 `k6Path` 而執行 `WScanStress`，或呼叫 `WScanStress.ensureBins()` 或 `w-scan-stress/src/ensureBins.mjs`）時才取得：依 `bin/manifest.json` 所載之 SHA-256 與大小校驗 zip 與解出之 `k6.exe`，存於 `<套件根>/bin-cache/<sha256>/k6.exe`；之後自快取取得（亦校驗）。安裝時不下載。取得失敗（含校驗不符）以帶 `code` 之 Error 拒絕（`E_OFFLINE_MISSING`、`E_HASH_MISMATCH`、`E_SIZE_MISMATCH`、`E_HTTP`、`E_EXTRACT` 等），並於取 session、建立結果資料夾之前。
 - 本套件採**主幹模式**（壓測工具須保持新版）：連網時先取 GitHub 主幹 `bin/manifest.json` 之最新清單（版本標籤之資產網址與雜湊），取不到或不合格式時用 npm 包內之基準清單；因此更新 k6 版本只須更新並推送主幹之清單，不須重新發布套件。清單之信任錨為 GitHub 主幹，`ensureBins` 不接受使用者傳入的清單網址。離線（`W_BIN_OFFLINE=1` 或 `offline: true`）時不取主幹清單，直接用包內基準清單。
+- `ensureBins(opt)` 之 `opt` 原樣交 wsemi `fsEnsureBins` 之 `callerOpt`，由其一處完成檢測與取鍵（`names`、`cacheDir`、`mirror`、`offline`、`fetch` 等給了而無效即 reject `E_ARG`，先於任何下載）。`pkgRoot`、`floatingManifestUrl`（改變套件根與清單之信任錨）、`callerOpt`，以及 Node 內建模組之注入鍵（`path`、`fs`、`crypto`、`Readable`、`pipeline`、`spawn`）共九個鍵不讀其值、不採用，由本套件決定。
 - 環境變數：
   - `W_BIN_CACHE=<資料夾>`：快取改放 `<資料夾>/w-scan-stress/`（套件所在之 `node_modules` 唯讀時使用，多套件可共用同一資料夾）。
   - `W_BIN_MIRROR=<資料夾或 http(s) 網址>`：內網鏡像，先找鏡像再連 GitHub；結構為 `<鏡像>/w-scan-stress/<sha256>/<檔名>`（最終檔 `k6.exe` 或 zip）。鏡像之檔同樣以清單校驗，不符即不用。
@@ -265,6 +266,7 @@ catch (err) {
 - `headers`、`body`、`check`、`bodies` 等情境欄位、`gate`、`procPorts` 與 session 元素給 `Map`、`Set` 等非物件者拒絕（原靜默當成空物件）；`labels`、`meta` 給非物件者視為未給（原字串逐字展開入 meta.json）。
 - `capture`：`url` 非字串且非 URL 物件即拒絕；`maskUrl` 給了而非函數即拒絕；`decodeError` 與步驟失敗訊息以 wsemi 之 `getErrorMessage` 取之（`undefined`、`null`、空訊息之錯誤記為空字串，一般物件記其 JSON）；基準檔損毀之訊息不帶檔案內容。
 - `ensureBins(opt)`：`opt` 非一般物件改 reject `E_ARG`（原字串被逐字展開後照常下載）。
+- `ensureBins(opt)` 改為原樣交 wsemi `fsEnsureBins` 之 `callerOpt`（原自行逐鍵複製後轉傳）：`pkgRoot`、`floatingManifestUrl`、`callerOpt` 與 Node 內建模組之注入鍵（`path`、`fs`、`crypto`、`Readable`、`pipeline`、`spawn`）不讀其值、不採用——原對 `fs`、`path`、`crypto`、`Readable`、`pipeline`、`spawn` 給了無效值即 reject `E_ARG`（`invalid opt.<鍵>`），現不採用而照常取得（`callerOpt` 亦同）；`opt` 之存取器拋錯時 reject 之 `E_ARG` 訊息為 `invalid opt: must be a readable object`（原帶 `fsEnsureBins:` 前綴與 `cause`），仍先於任何下載。其餘情境（有效與無效之 `names`、`cacheDir`、`mirror`、`offline`、`fetch` 等）改前改後之結果相同。
 - 內部模組（不經主函數匯出）：`k6Version` 改為非同步（回傳 Promise）；`procStat`、`snapProcs` 之行程資源改經 wsemi 之 `execProcessListSync`（不再執行 `tasklist`）；`pidOfPort` 收數字字串。
 - 相依 `wsemi` 升至 `^1.9.102`。
 - k6 之取得改經 `ensureBins`（wsemi `fsEnsureBins`）：依 `bin/manifest.json` 以版本標籤之資產網址下載並校驗 SHA-256 與大小；不再查詢 GitHub API 之 `releases/latest`，下載結果也不再免校驗。
@@ -273,6 +275,11 @@ catch (err) {
 - `offline: true` 之語意為「只用快取與 `W_BIN_MIRROR` 鏡像」；無法連網時不再「自動沿用快取中最新版本」，快取或鏡像沒有清單所載版本之 k6 時改為拒絕（`E_OFFLINE_MISSING`）。
 - 新增 `WScanStress.ensureBins` 與 `w-scan-stress/src/ensureBins.mjs`；新增環境變數 `W_BIN_CACHE`、`W_BIN_MIRROR`、`W_BIN_OFFLINE`；新增相依 `wsemi`。
 - 受影響之下游：以 `fdTools` 預放 k6 之使用方（含內網部署腳本），以及自行讀取 `fdOut/tools/k6/` 之程式。
+- 結果資料夾內之 `.manifest.json`、`sys.json`、`report.txt` 與 `k6.log` 之遮蔽改寫（`maskFile`）改經 wsemi 之 `fsWriteTextAtomic` 原子寫入（同夾暫存檔後改名；失敗時不留半份檔，暫存檔一併清除，`.manifest.json` 之暫存檔清不掉者記日誌並列出路徑；`k6.log` 失敗時原檔維持原內容；原作法於寫入中途失敗會留下半份檔）。寫入失敗之流程不變（reject，已取得之 session 照常釋放；`.manifest.json` 之寫入在取 session 之後，結果資料夾於其寫入前被刪者不重建），訊息由 Node 原生訊息（含路徑，如 `ENOSPC: no space left on device, write`、`EISDIR: illegal operation on a directory, open '<路徑>'`）改為 `無法寫入 <檔名>: <原因>`（不帶路徑；原因為錯誤碼者，如 `ENOSPC`，並保留 `code`；寫入位置已是資料夾者為 `invalid fp: must be a file or not exist`，結果資料夾已被刪者為 `invalid fp: must be in an existing folder`，二者無 `code`）。
+- `k6.log` 讀取失敗（如該位置為資料夾）時，`maskFile` 與報告之失敗請求統計改拋 `無法讀取 k6.log: <錯誤碼>`（不帶路徑，保留 `code`；原為 Node 原生訊息，如 `EISDIR: illegal operation on a directory, read`）。
+- 清單檔（`.manifest.json`）之刪除改經 wsemi 之 `fsDeleteFileSafe`：被他行程暫時持有時重試（原 `fs.rmSync` 立即失敗）；仍失敗只記日誌（不阻斷釋放與報告），日誌之原因由 Node 原生訊息（含路徑）改為 `請手動刪除: <錯誤碼或固定說明>`。
+- 檔案是否存在之判斷改經 wsemi 之 `fsExists`、`fsIsFile`（含 `k6Path`、`k6Scenario.js` 之位置、`capture` 之 `fpBase`、報告之 `k6.log` 與 `meta.json`）：同名資料夾不再被當成 `k6Scenario.js`；為懸空連結者，`k6Path` 之拒絕訊息由「不存在」改為無法執行 k6，`fpBase` 由靜默略過改為記「無法讀取上次之擷取結果」日誌，`k6.log` 由略過改為報告拒絕（`無法讀取 k6.log: ENOENT`），`meta.json` 由視為不存在改為於報告註記無法讀取。`buildReport` 之 `fpIn` 仍以 `fs.statSync` 判斷（須保留系統錯誤碼）。
+- 內部：`src/fmt.mjs`（報告與對照共用之 `g`、`ms`、`pad`、`padL`）自 `report.mjs`、`compare.mjs` 之重複定義合併，不對外匯出，報告與對照之輸出不變。相依 `wsemi` 升至 `^1.9.115`。
 - 依埠找監聽之行程（`procPorts`）改經 wsemi 1.9.32 之 `execProcessPortPidsSync`（相依 `wsemi` 升至 `^1.9.32`）：原只認 `netstat -ano` 中狀態為 `LISTENING` 之列，在本機 OS（Windows 11 26300 ＋ KB5127936）上 TCP 狀態值錯置、新起之監聽不被 netstat 列出，會把存活之服務判為無人監聽（資源欄全為 `-`）；現不依狀態欄，netstat 查無或失敗時以 `Get-NetTCPConnection` 確認。
 - `src/procStat.mjs`（內部模組，不經主函數匯出）介面改變：`pidOfPort(port)` 由回傳 PID 字串（找不到與查詢失敗皆為 `''`）改為回傳 PID 數字陣列（由小到大，`[]` 為已確認無人監聽），查詢失敗與埠號不合法改為拋錯；`snapProcs` 於查詢失敗者記為 `{ error }`（`sys.json` 之 `procBefore`、`procAfter` 新增此形，舊形 `{pid,memMb,cpuSec}`、`null` 不變；`pid` 仍為字串），新增 `listSnapErrors`。直接 import `w-scan-stress/src/procStat.mjs` 之使用方須改。
 - `src/capture.mjs` 改經自有套件 `w-playwright` 啟動瀏覽器（移除相依 `playwright`，新增 `w-playwright ^1.0.1`；本套件不再帶入 `playwright`，改經 `w-playwright` 帶入 `playwright-core` 精確版 1.64.1）：①預設啟動之命令列一律含守門參數（見〈擷取〉）；②啟動失敗之 reject 由 Playwright 原錯誤改為 `w-playwright` 之固定詞彙錯誤（帶 `code`，如 `E_BROWSER_MISSING`、`E_ENV`、`E_LAUNCH`；不再有 `Executable doesn't exist … npx playwright install` 之訊息）；③`PWDEBUG`（inspector 值）與 `SELENIUM_REMOTE_URL` 有值即拒絕（`E_ENV`）；④`launchBrowser` 之注入者須注入 `wpw.launchChromium`。受影響之下游：以錯誤訊息字串判斷「缺瀏覽器」者（改判 `err.code`），以及依賴本套件帶入 `playwright`（自行 `import 'playwright'`）者（須自行宣告）。

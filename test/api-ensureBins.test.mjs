@@ -485,6 +485,51 @@ describe('ensureBins: 取得 k6.exe(合成清單與本機伺服器)', function (
         assert.deepStrictEqual(banned, [])
     })
 
+    it('opt 之鍵取值拋錯(存取器): E_ARG(訊息同非一般物件, 不帶值與 cause), 先於任何下載', async function () {
+        const { ensureBins } = await mkRoot(synthA)
+        const opt = {
+            cacheDir: newDir('cache'),
+            mirror: '',
+            offline: false,
+            fetch: fetchBan,
+            get names() {
+                throw new Error('SECRETMARK getter boom')
+            },
+        }
+        const err = await catchErr(() => ensureBins(opt))
+        //規則: opt 不可讀(取值之存取器拋錯)即 E_ARG, 訊息恰為 invalid opt: must be a readable object, 不帶輸入值與原錯誤
+        assert.ok(err && err.code === 'E_ARG', err && err.message)
+        assert.strictEqual(err.step, 'argument')
+        assert.strictEqual(err.message, 'invalid opt: must be a readable object')
+        assert.strictEqual(err.cause, undefined)
+        assert.deepStrictEqual(banned, [])
+    })
+
+    it('E2: Node 內建模組之注入鍵(fs、path、crypto、Readable、pipeline、spawn)與 callerOpt 不採用: 任何值皆不報錯、替身不被讀取, 結果同不給', async function () {
+        const { ensureBins } = await mkRoot(synthA)
+        const touched = []
+        const spy = new Proxy({}, {
+            get(t, k) {
+                touched.push(String(k))
+                return undefined
+            },
+        })
+        //離線且全域 fetch 禁用: 受測碼若放行亦不連網
+        const mk = (extra) => ({ cacheDir: newDir('cache'), mirror: '', offline: true, fetch: fetchBan, ...extra })
+        const ref = await catchErr(() => ensureBins(mk({})))
+        assert.strictEqual(ref && ref.code, 'E_OFFLINE_MISSING', ref && ref.message)
+        for (const k of ['fs', 'path', 'crypto', 'Readable', 'pipeline', 'spawn', 'callerOpt']) {
+            for (const v of [5, spy, () => 1]) {
+                const err = await catchErr(() => ensureBins(mk({ [k]: v })))
+                //規則: 注入鍵只取套件端之值(信任錨與 Node 內建模組不由使用者替換), 使用者給之值無效亦不拒收、不使用
+                assert.ok(err && err.code === 'E_OFFLINE_MISSING', `${k}: ${err && err.message}`)
+                assert.strictEqual(err.message, ref.message, k)
+            }
+        }
+        assert.deepStrictEqual(touched, [])
+        assert.deepStrictEqual(banned, [])
+    })
+
     it('D3: 預設快取位於套件根之 bin-cache/, 與載入時之工作目錄無關', function () {
         //套件根於模組載入時決定, 故以子行程於他處工作目錄載入(被安裝為相依套件時, 載入時之工作目錄為使用者專案而非套件根);
         //為不在本套件根建立 bin-cache/, 於暫存夾組假套件根(src/ensureBins.mjs 之副本＋清單)

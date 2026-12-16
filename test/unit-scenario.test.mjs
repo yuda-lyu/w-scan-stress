@@ -14,7 +14,7 @@
 import { strict as assert } from 'assert'
 import fs from 'fs'
 import path from 'path'
-import { validateScenario, summarizeScenario, collectSecrets, maskSecrets, maskDeep, maskFile, releaseAll } from '../src/scenario.mjs'
+import { validateScenario, summarizeScenario, collectSecrets, maskSecrets, maskDeep, maskFile, releaseAll, errReason, writeError, readError } from '../src/scenario.mjs'
 
 
 //req, 最小之請求
@@ -119,6 +119,60 @@ describe('scenario: validateScenario', function () {
         }
         for (let v of ['', 'AQID', 'AQ==', 'AQI=', Buffer.from('示範之二進位本體').toString('base64')]) {
             validateScenario({ bodies: { b: v }, bodiesPerVu: { p: [v] }, phases: [{ kind: 'sleep', sec: 1 }] })
+        }
+    })
+
+    it('bodies、bodiesPerVu 之 base64 判定: 與 k6 b64decode(標準編碼)之接受規則(獨立預言機)逐筆一致, 含換行、空白、URL 安全字母、補齊錯誤、空字串與非字串', function () {
+        //預言機: k6 b64decode 'std' 接受之字串(4 字元一組, 末組為 2 字元加 == 或 3 字元加 =, 空字串可), 取自規格而非受測碼
+        const ORACLE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
+        let seed = 20261215
+        const rnd = () => {
+            seed = (seed + 0x6D2B79F5) | 0
+            let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+            t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+            return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+        }
+        const ri = (n) => Math.floor(rnd() * n)
+        const STD = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+        const noise = ['\n', '\r\n', ' ', '\t', '-', '_', '=', '==', '\u00a0', '\u3000', '中']
+        const genStd = (n) => Array.from({ length: n }, () => STD[ri(64)]).join('')
+        const enc = (n) => Buffer.from(Array.from({ length: n }, () => ri(256))).toString('base64')
+        const samples = ['', '=', '====', 'A', 'AA==', 'AAA=', 'AA=A', 'AAAA\n', 'AB==']
+        for (let i = 0; i < 300; i++) {
+            const s = enc(ri(40))
+            const p = ri(s.length + 1)
+            samples.push(s) //合法
+            samples.push(s.replace(/=+$/, '')) //末段不補齊
+            samples.push(s + '=') //多餘之補齊
+            samples.push(s.slice(0, p) + noise[ri(noise.length)] + s.slice(p)) //插入雜訊
+            samples.push(s.replace(/\+/g, '-').replace(/\//g, '_')) //URL 安全字母
+            samples.push(genStd(ri(30))) //任意長度(末段 1 字元者不合法)
+            samples.push(genStd(4 * ri(4) + 2) + '=') //補齊之 = 數與末段長不符
+        }
+        //鑑別前提: 兩種結果皆需有足夠之案數(全為真或全為假之樣本無鑑別力)
+        const nOk = samples.filter((v) => ORACLE.test(v)).length
+        assert.ok(nOk > 200 && samples.length - nOk > 800, `ok=${nOk}/${samples.length}`)
+        //另一前提: 樣本含「字母表正確而末段未補齊」者(預設之 isb64 接受而本處須拒收), 否則補齊要求(padded)無鑑別力
+        assert.ok(samples.filter((v) => /^(?:[A-Za-z0-9+/]{4})*[A-Za-z0-9+/]{2,3}$/.test(v)).length > 100)
+        const ph = [{ kind: 'sleep', sec: 1 }]
+        const accepts = (sc) => {
+            try {
+                validateScenario(sc)
+                return true
+            }
+            catch {
+                return false
+            }
+        }
+        for (const v of samples) {
+            const want = ORACLE.test(v)
+            assert.strictEqual(accepts({ bodies: { b: v }, phases: ph }), want, `bodies ${JSON.stringify(v)}`)
+            assert.strictEqual(accepts({ bodiesPerVu: { p: [v] }, phases: ph }), want, `bodiesPerVu ${JSON.stringify(v)}`)
+        }
+        //非字串(含 String 包裝物件、Buffer): 一律拒收
+        for (const v of [undefined, null, 0, 1, true, {}, [], ['AAAA'], Object('AAAA'), Buffer.from('AAAA')]) {
+            assert.strictEqual(accepts({ bodies: { b: v }, phases: ph }), false, `bodies ${String(v)}`)
+            assert.strictEqual(accepts({ bodiesPerVu: { p: [v] }, phases: ph }), false, `bodiesPerVu ${String(v)}`)
         }
     })
 
@@ -345,6 +399,99 @@ describe('scenario: maskDeep、maskFile、releaseAll', function () {
         assert.equal(maskFile(fp, secrets), false)
         //規則: 檔案不存在則略過
         assert.equal(maskFile(path.join(fd, 'none.log'), secrets), false)
+    })
+
+    it('maskFile: 原子改寫(不就地改寫, 不留暫存檔); 只改 session 之值, 其餘位元組(BOM、換行)不動', function () {
+        let secrets = collectSecrets([{ token: 'abcdefgh12345678' }])
+        let fp = path.join(fd, 'atomic.log')
+        let other = path.join(fd, 'atomic.link.log')
+        fs.rmSync(other, { force: true })
+        fs.writeFileSync(fp, '\uFEFFa abcdefgh12345678\r\nb\n', 'utf8')
+        fs.linkSync(fp, other)
+        assert.equal(maskFile(fp, secrets), true)
+        //規則: 改名取代, 不就地改寫(硬連結之另一名維持原內容)
+        assert.equal(fs.readFileSync(other, 'utf8'), '\uFEFFa abcdefgh12345678\r\nb\n')
+        //規則: 除 session 之值外位元組不動(BOM、CRLF 保留)
+        assert.equal(fs.readFileSync(fp, 'utf8'), '\uFEFFa <token>\r\nb\n')
+        assert.deepStrictEqual(fs.readdirSync(fd).filter((x) => x.startsWith('atomic.log.')), [])
+    })
+
+    it('maskFile: 寫入失敗拋錯(帶 code, 訊息不帶路徑), 原檔維持原內容, 不留暫存檔', function () {
+        let secrets = collectSecrets([{ token: 'abcdefgh12345678' }])
+        let fp = path.join(fd, 'wfail.log')
+        let orig = 'x abcdefgh12345678\n'
+        fs.writeFileSync(fp, orig, 'utf8')
+        let origW = fs.writeFileSync
+        fs.writeFileSync = function (f, data, o) {
+            if (path.basename(String(f)).startsWith('wfail.log.')) {
+                origW.call(fs, f, String(data).slice(0, 3), (o && typeof o === 'object') ? { ...o } : o)
+                throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })
+            }
+            return origW.call(fs, f, data, o)
+        }
+        let err = null
+        try {
+            maskFile(fp, secrets)
+        }
+        catch (e) {
+            err = e
+        }
+        finally {
+            fs.writeFileSync = origW
+        }
+        //規則: 寫入失敗不靜默(檔案內容可能仍含 session 之值, 呼叫端須知悉); 訊息只指名檔名與錯誤碼, 不帶路徑(V20)
+        assert.ok(err, 'should throw')
+        assert.equal(err.message, '無法寫入 wfail.log: ENOSPC')
+        assert.equal(err.code, 'ENOSPC')
+        //規則: 原子寫入, 失敗時原檔維持原內容、不留暫存檔
+        assert.equal(fs.readFileSync(fp, 'utf8'), orig)
+        assert.deepStrictEqual(fs.readdirSync(fd).filter((x) => x.startsWith('wfail.log.')), [])
+    })
+
+    it('maskFile: 路徑為資料夾(讀取失敗)拋錯, 訊息不帶路徑, 保留 code', function () {
+        let fp = path.join(fd, 'asdir.log')
+        fs.mkdirSync(fp, { recursive: true })
+        let err = null
+        try {
+            maskFile(fp, collectSecrets([{ token: 'abcdefgh12345678' }]))
+        }
+        catch (e) {
+            err = e
+        }
+        //規則: 項目存在而無法讀取者拋錯(不當成不存在而略過); 訊息只指名檔名與錯誤碼
+        assert.ok(err, 'should throw')
+        assert.equal(err.message, '無法讀取 asdir.log: EISDIR')
+        assert.equal(err.code, 'EISDIR')
+    })
+
+    it('errReason、writeError、readError: 失敗原因取字串原文或錯誤碼(無則預設詞), 不帶路徑, 錯誤碼保留於 code', function () {
+        //規則: 字串(wsemi 之固定說明)用原文; Error 用其錯誤碼; 無碼用預設詞(寫入「寫入失敗」、讀取「讀取失敗」、可由呼叫端指定)
+        assert.equal(errReason('invalid fp: must be a file or not exist'), 'invalid fp: must be a file or not exist')
+        assert.equal(errReason(Object.assign(new Error('x'), { code: 'EBUSY' })), 'EBUSY')
+        assert.equal(errReason(new Error('x')), '寫入失敗')
+        assert.equal(errReason(new Error('x'), '刪除失敗'), '刪除失敗')
+        for (let v of [null, undefined, 5, true, {}, [], () => 1, Object.assign(new Error('x'), { code: '' })]) {
+            assert.equal(errReason(v), '寫入失敗', String(v))
+            assert.equal(errReason(v, '刪除失敗'), '刪除失敗', String(v))
+        }
+        let e1 = writeError('meta.json', Object.assign(new Error('EPERM: rename \'C:\\x\\meta.json\''), { code: 'EPERM' }))
+        assert.equal(e1.message, '無法寫入 meta.json: EPERM')
+        assert.equal(e1.code, 'EPERM')
+        let e2 = writeError('meta.json', 'invalid fp: must be a file or not exist')
+        assert.equal(e2.message, '無法寫入 meta.json: invalid fp: must be a file or not exist')
+        assert.equal(e2.code, undefined)
+        let e3 = writeError('meta.json', new Error('x'))
+        assert.equal(e3.message, '無法寫入 meta.json: 寫入失敗')
+        assert.equal(e3.code, undefined)
+        let r1 = readError('k6.log', Object.assign(new Error('x'), { code: 'EACCES' }))
+        assert.equal(r1.message, '無法讀取 k6.log: EACCES')
+        assert.equal(r1.code, 'EACCES')
+        let r2 = readError('k6.log', new Error('x'))
+        assert.equal(r2.message, '無法讀取 k6.log: 讀取失敗')
+        assert.equal(r2.code, undefined)
+        let r3 = readError('k6.log', 'invalid fp: must be a non-empty string')
+        assert.equal(r3.message, '無法讀取 k6.log: invalid fp: must be a non-empty string')
+        assert.equal(r3.code, undefined)
     })
 
     it('releaseAll: 回傳未能釋放者; 拋錯或非陣列(含未回傳值)視為全部未能釋放, 訊息已遮蔽', async function () {

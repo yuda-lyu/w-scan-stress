@@ -124,6 +124,49 @@ describe('WScanStress: 接線(假 k6)', function () {
         assert.deepStrictEqual(fs.readdirSync(fdo), [])
     })
 
+    it('getSessions 回傳之陣列混有非物件者: 其中之 session 物件先釋放再拒絕, 不遮蓋原始錯誤; 未能釋放者存檔', async function () {
+        //規則: 取得 session 後任何失敗皆會呼叫 releaseSessions(只傳 session 物件), 結果夾無存檔者移除
+        let fdo = path.join(fd, 'o5b')
+        let bad = [{ token }, null, 'x', { odd }]
+        let got = []
+        let base = { scenario, mode: 'smoke', k6Path: fakeExe, quiet: true, getSessions: async () => bad }
+        await assert.rejects(wss(fdo, {
+            ...base,
+            releaseSessions: async (ss) => {
+                got.push(ss)
+                return []
+            }
+        }), /須回傳 session 物件之陣列/)
+        assert.deepStrictEqual(got, [[{ token }, { odd }]])
+        assert.deepStrictEqual(fs.readdirSync(fdo), [])
+        //規則: releaseSessions 拋錯不遮蓋原始錯誤, 未能釋放者存於結果資料夾
+        await assert.rejects(wss(fdo, {
+            ...base,
+            releaseSessions: async () => {
+                throw new Error('release-failed')
+            }
+        }), /須回傳 session 物件之陣列/)
+        let dirs = fs.readdirSync(fdo)
+        assert.equal(dirs.length, 1)
+        assert.deepStrictEqual(fs.readdirSync(path.join(fdo, dirs[0])), ['sessions_pending.json'])
+        assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(fdo, dirs[0], 'sessions_pending.json'), 'utf8')), [{ token }, { odd }])
+        //規則: 無一為物件、空陣列、非陣列者不呼叫 releaseSessions; 未給 releaseSessions 者照常拒絕
+        let n = 0
+        for (let v of [[null, 'x'], [], null, { token }]) {
+            await assert.rejects(wss(path.join(fd, 'o5c'), {
+                ...base,
+                getSessions: async () => v,
+                releaseSessions: async () => {
+                    n++
+                    return []
+                }
+            }), /opt\.getSessions 須回傳/)
+        }
+        assert.equal(n, 0)
+        await assert.rejects(wss(path.join(fd, 'o5c'), base), /須回傳 session 物件之陣列/)
+        assert.deepStrictEqual(fs.readdirSync(path.join(fd, 'o5c')), [])
+    })
+
     it('清單檔內之值(經 toJSON 者)亦遮蔽: 遮蔽清單取自實際交給 k6 之值', async function () {
         class S {
             #t = token
@@ -499,6 +542,290 @@ describe('WScanStress: 接線(假 k6)', function () {
         assert.ok(err, 'should reject')
         assert.equal(err.code, 'EEXIST', err.message)
         assert.equal(released, 1)
+    })
+
+
+    //清單檔(.manifest.json)、sys.json、report.txt 之寫入與清單檔之刪除(R04③、R19): 流程維持(寫入失敗 reject 且已釋放, 刪除失敗只記日誌), 訊息不帶路徑, 不留半份與暫存檔
+    let listAll = (dir) => {
+        let out = []
+        let walk = (d) => {
+            for (let e of fs.readdirSync(d, { withFileTypes: true })) {
+                let fp = path.join(d, e.name)
+                out.push(fp)
+                if (e.isDirectory()) walk(fp)
+            }
+        }
+        if (fs.existsSync(dir)) walk(dir)
+        return out
+    }
+    let runOf = (fdo) => path.join(fdo, fs.readdirSync(fdo, { withFileTypes: true }).find((e) => e.isDirectory()).name)
+    //runIt, 跑一輪並回傳 { err, released, logs }(日誌以 console.log 擷取); extra 為增補之 opt
+    let runIt = async (fdo, extra = {}) => {
+        fs.rmSync(fdo, { recursive: true, force: true })
+        let released = 0
+        let logs = []
+        let origLog = console.log
+        console.log = (m) => logs.push(String(m))
+        let err = null
+        let r = null
+        try {
+            r = await wss(fdo, {
+                scenario,
+                mode: 'smoke',
+                quiet: true,
+                k6Path: fakeExe,
+                getSessions: async () => [{ token }],
+                releaseSessions: async () => {
+                    released++
+                    return []
+                },
+                ...extra,
+            }).then((x) => x, (e) => {
+                err = e
+                return null
+            })
+        }
+        finally {
+            console.log = origLog
+        }
+        return { err, r, released, logs }
+    }
+
+    it('成功時: 清單檔已刪, 結果夾只有預期之檔(無暫存檔、無半份)', async function () {
+        let { err, r, released } = await runIt(path.join(fd, 'o-w-ok'))
+        assert.ok(!err, err && err.message)
+        //規則: 清單檔於結束時刪除; 各檔原子寫入, 成功後不留暫存檔
+        let rel = listAll(r.fdRun).map((x) => path.relative(r.fdRun, x).split(path.sep).join('/')).sort()
+        assert.deepStrictEqual(rel, ['meta.json', 'report.txt', 'smoke', 'smoke/k6.log', 'smoke/summary.json', 'smoke/sys.json'])
+        assert.equal(released, 1)
+    })
+
+    for (let target of ['.manifest.json', 'sys.json', 'report.txt']) {
+        it(`${target} 寫入失敗(磁碟已滿): reject 帶 code, 訊息不帶路徑, 已釋放, 不留半份與暫存`, async function () {
+            let fdo = path.join(fd, `o-wf-${target.replace(/\W/g, '')}`)
+            let origW = fs.writeFileSync
+            fs.writeFileSync = function (fp, data, o) {
+                if (path.basename(String(fp)).startsWith(target)) {
+                    origW.call(fs, fp, String(data).slice(0, 5), (o && typeof o === 'object') ? { ...o } : o)
+                    throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })
+                }
+                return origW.call(fs, fp, data, o)
+            }
+            let res = null
+            try {
+                res = await runIt(fdo)
+            }
+            finally {
+                fs.writeFileSync = origW
+            }
+            //規則: 寫入失敗仍拋錯(帶 code, 不變成靜默), 取得 session 後之失敗皆經 finally 釋放; 訊息只指名寫入目標與錯誤碼, 不帶路徑(V20)
+            assert.ok(res.err, 'should reject')
+            assert.equal(res.err.message, `無法寫入 ${target}: ENOSPC`)
+            assert.equal(res.err.code, 'ENOSPC')
+            assert.equal(res.released, 1)
+            //規則: 原子寫入, 失敗不留半份檔與暫存檔(結果夾內無以該檔名起首之項目)
+            assert.deepStrictEqual(listAll(fdo).filter((x) => path.basename(x).startsWith(target)), [])
+        })
+
+        it(`${target} 之位置被資料夾占住: reject(原因為固定說明, 不帶路徑), 已釋放, 不刪除該資料夾`, async function () {
+            let fdo = path.join(fd, `o-wd-${target.replace(/\W/g, '')}`)
+            //使目標之位置於寫入前已是資料夾(.manifest.json 於情境產生時、其餘於 meta 回呼時, 皆在該檔寫入之前)
+            let mk = () => {
+                let dir = target === 'sys.json' ? path.join(runOf(fdo), 'smoke', target) : path.join(runOf(fdo), target)
+                fs.mkdirSync(dir, { recursive: true })
+            }
+            let extra = {
+                meta: () => {
+                    mk()
+                    return {}
+                },
+            }
+            if (target === '.manifest.json') {
+                extra = {
+                    buildScenario: async () => {
+                        mk()
+                        return scenario
+                    },
+                }
+            }
+            let res = await runIt(fdo, extra)
+            //規則: 目標位置不是一般檔案時仍拋錯(不變成靜默), 已釋放; 訊息不帶路徑
+            assert.ok(res.err, 'should reject')
+            assert.equal(res.err.message, `無法寫入 ${target}: invalid fp: must be a file or not exist`)
+            assert.equal(res.err.code, undefined)
+            assert.equal(res.released, 1)
+            let dir = target === 'sys.json' ? path.join(runOf(fdo), 'smoke', target) : path.join(runOf(fdo), target)
+            assert.ok(fs.statSync(dir).isDirectory(), '不得刪除或取代該資料夾')
+            //規則: 清單檔之位置為資料夾者, 刪除失敗只記日誌(含原因, 不阻斷釋放)
+            if (target === '.manifest.json') assert.ok(res.logs.some((m) => m.includes('無法刪除清單檔') && m.endsWith('請手動刪除: invalid fp: must be a file or not exist')), res.logs.join('\n'))
+        })
+    }
+
+    it('清單檔寫入失敗而其暫存檔亦清不掉: 日誌列出該暫存檔之路徑(內容含 session 之值), reject 與釋放不變', async function () {
+        let fdo = path.join(fd, 'o-wf-leftover')
+        let isTmp = (fp) => /^\.manifest\.json\..+\.tmp$/.test(path.basename(String(fp)))
+        let origW = fs.writeFileSync
+        let origU = fs.unlinkSync
+        fs.writeFileSync = function (fp, data, o) {
+            let out = origW.call(fs, fp, data, (o && typeof o === 'object') ? { ...o } : o)
+            if (isTmp(fp)) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })
+            return out
+        }
+        fs.unlinkSync = function (fp) {
+            if (isTmp(fp)) throw Object.assign(new Error('EIO: i/o error, unlink'), { code: 'EIO' })
+            return origU.call(fs, fp)
+        }
+        let res = null
+        try {
+            res = await runIt(fdo)
+        }
+        finally {
+            fs.writeFileSync = origW
+            fs.unlinkSync = origU
+        }
+        assert.equal(res.err && res.err.message, '無法寫入 .manifest.json: ENOSPC')
+        assert.equal(res.released, 1)
+        let left = listAll(fdo).filter(isTmp)
+        assert.equal(left.length, 1, '夾具前提: 暫存檔確實殘留')
+        assert.ok(fs.readFileSync(left[0], 'utf8').includes(token), '夾具前提: 殘留者含 session 之值')
+        //規則: 殘留之暫存檔含 session 之值, 須告知使用者其路徑
+        assert.ok(res.logs.includes(`無法刪除清單檔之暫存檔 ${left[0]}(含 session 之值), 請手動刪除: EIO`), res.logs.join('\n'))
+        assert.ok(!res.logs.join('\n').includes(token))
+    })
+
+    it('清單檔寫入時結果夾已被外力刪除: reject(不重建結果夾), 已釋放', async function () {
+        let fdo = path.join(fd, 'o-wf-parent')
+        let res = await runIt(fdo, {
+            buildScenario: async () => {
+                fs.rmSync(runOf(fdo), { recursive: true, force: true })
+                return scenario
+            },
+        })
+        //規則: 上層資料夾不存在時拒絕寫入, 不自動重建(與改前之 ENOENT 同為拋錯); 訊息不帶路徑
+        assert.ok(res.err, 'should reject')
+        assert.equal(res.err.message, '無法寫入 .manifest.json: invalid fp: must be in an existing folder')
+        assert.equal(res.released, 1)
+        assert.deepStrictEqual(listAll(fdo), [])
+    })
+
+    for (let [name, mkErr, reason] of [
+        ['有錯誤碼', () => Object.assign(new Error('EIO: i/o error, unlink'), { code: 'EIO' }), 'EIO'],
+        ['無錯誤碼', () => new Error('boom'), '刪除失敗'],
+    ]) {
+        it(`清單檔刪除失敗(${name}): 只記日誌(含原因, 不帶 Node 原生訊息), 不阻斷釋放與報告, 結果 resolve`, async function () {
+            let fdo = path.join(fd, `o-del-${reason === 'EIO' ? 'code' : 'nocode'}`)
+            let origU = fs.unlinkSync
+            fs.unlinkSync = function (fp) {
+                if (path.basename(String(fp)) === '.manifest.json') throw mkErr()
+                return origU.call(fs, fp)
+            }
+            let res = null
+            try {
+                res = await runIt(fdo)
+            }
+            finally {
+                fs.unlinkSync = origU
+            }
+            //規則: 清單檔刪除失敗不阻斷其餘收尾(釋放 session、meta、報告), 不遮蓋結果; 日誌提示手動刪除並附原因(錯誤碼, 無則「刪除失敗」)
+            assert.ok(!res.err, res.err && res.err.message)
+            assert.equal(res.released, 1)
+            assert.ok(fs.existsSync(path.join(res.r.fdRun, 'report.txt')))
+            let line = res.logs.find((m) => m.startsWith('無法刪除清單檔 '))
+            assert.ok(line, res.logs.join('\n'))
+            //規則: 日誌指出該清單檔之路徑(使用者據以手動刪除), 並註明含 session 之值
+            assert.equal(line, `無法刪除清單檔 ${path.join(res.r.fdRun, '.manifest.json')}(含 session 之值), 請手動刪除: ${reason}`)
+            assert.ok(fs.existsSync(path.join(res.r.fdRun, '.manifest.json')), '刪除失敗時檔案仍在(日誌已提示)')
+        })
+    }
+
+    it('sys.json 之內容與格式: 固定四鍵、縮排 1 空白之 JSON', async function () {
+        let { err, r } = await runIt(path.join(fd, 'o-sys-fmt'))
+        assert.ok(!err, err && err.message)
+        let text = fs.readFileSync(path.join(r.fdRun, 'smoke', 'sys.json'), 'utf8')
+        let o = JSON.parse(text)
+        //規則: sys.json 記錄該級之歷時(sec)、取樣(samples)與施壓前後各行程之資源(procBefore、procAfter), 報告與對照由此讀取
+        assert.deepStrictEqual(Object.keys(o).sort(), ['procAfter', 'procBefore', 'samples', 'sec'])
+        assert.equal(typeof o.sec, 'number')
+        assert.ok(Number.isFinite(o.sec) && o.sec >= 0, String(o.sec))
+        assert.ok(Array.isArray(o.samples))
+        assert.equal(typeof o.procBefore, 'object')
+        assert.equal(typeof o.procAfter, 'object')
+        //規則: 以 JSON.stringify(…, null, 1) 序列化(縮排 1 空白), 讀回再序列化逐字相同
+        assert.ok(text.includes('\n "sec": '), text.slice(0, 80))
+        assert.equal(text, JSON.stringify(o, null, 1))
+    })
+
+    it('sys.json 寫入時該級資料夾已被外力刪除: reject(不重建該級資料夾), 已釋放', async function () {
+        let fdo = path.join(fd, 'o-sys-gone')
+        let origR = fs.readFileSync
+        let lvDir = ''
+        fs.readFileSync = function (fp, ...rest) {
+            let out = origR.call(fs, fp, ...rest)
+            //sys.json 尚未寫入時之 k6.log 讀取, 只有施壓後之遮蔽(maskFile; k6 輸出已於串流遮蔽, 故讀後不改寫): 讀完即移除該級資料夾
+            if (typeof fp === 'string' && path.basename(fp) === 'k6.log' && !fs.existsSync(path.join(path.dirname(fp), 'sys.json'))) {
+                lvDir = path.dirname(fp)
+                fs.rmSync(lvDir, { recursive: true, force: true })
+            }
+            return out
+        }
+        let res = null
+        try {
+            res = await runIt(fdo)
+        }
+        finally {
+            fs.readFileSync = origR
+        }
+        assert.ok(lvDir, '應曾進入施壓後 k6.log 之遮蔽讀取(夾具前提)')
+        //規則: sys.json 只寫入既有之該級資料夾(createParent:false), 資料夾不存在即拒絕、不重建; 訊息不帶路徑; 取得 session 後之失敗皆釋放
+        assert.ok(res.err, 'should reject')
+        assert.equal(res.err.message, '無法寫入 sys.json: invalid fp: must be in an existing folder')
+        assert.equal(res.released, 1)
+        assert.ok(!fs.existsSync(lvDir), '不得重建該級資料夾')
+    })
+
+    it('report.txt 寫入時結果夾已被外力刪除: reject(不重建結果夾), 已釋放', async function () {
+        let fdo = path.join(fd, 'o-rep-gone')
+        let origR = fs.readFileSync
+        let runDir = ''
+        fs.readFileSync = function (fp, ...rest) {
+            let out = origR.call(fs, fp, ...rest)
+            //sys.json 已寫入後之 k6.log 讀取, 只有 buildReport 之失敗統計: 讀完即移除整個結果夾
+            if (typeof fp === 'string' && path.basename(fp) === 'k6.log' && fs.existsSync(path.join(path.dirname(fp), 'sys.json'))) {
+                runDir = path.dirname(path.dirname(fp))
+                fs.rmSync(runDir, { recursive: true, force: true })
+            }
+            return out
+        }
+        let res = null
+        try {
+            res = await runIt(fdo)
+        }
+        finally {
+            fs.readFileSync = origR
+        }
+        assert.ok(runDir, '應曾進入 buildReport 之 k6.log 讀取(夾具前提)')
+        //規則: report.txt 只寫入既有之結果夾(createParent:false), 結果夾不存在即拒絕、不重建; 訊息不帶路徑; session 已於其前釋放
+        assert.ok(res.err, 'should reject')
+        assert.equal(res.err.message, '無法寫入 report.txt: invalid fp: must be in an existing folder')
+        assert.equal(res.released, 1)
+        assert.ok(!fs.existsSync(runDir), '不得重建結果夾')
+    })
+
+    it('k6Path 指向不存在之檔: 於取 session 前 reject, 訊息指出該檔之絕對路徑', async function () {
+        let miss = path.join(fd, 'nope', 'k6.exe')
+        let called = false
+        //規則: 指定之 k6 不存在即拋錯(不改用預設), 訊息帶該檔之路徑; 不取 session
+        await assert.rejects(wss(path.join(fd, 'o-k6-miss'), {
+            scenario,
+            mode: 'smoke',
+            quiet: true,
+            k6Path: miss,
+            getSessions: async () => {
+                called = true
+                return [{}]
+            },
+        }), (e) => e.message === `指定之 k6 不存在:${path.resolve(miss)}`)
+        assert.equal(called, false)
     })
 
 })

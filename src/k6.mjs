@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 import execCli from 'wsemi/src/execCli.mjs'
 import fsReadJson from 'wsemi/src/fsReadJson.mjs'
+import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import iseobj from 'wsemi/src/iseobj.mjs'
 import { GATE_METRICS } from './config.mjs'
@@ -15,12 +16,14 @@ import { genSessionMasker } from './scenario.mjs'
 /**
  * 取本套件k6腳本之路徑(src內執行時為同資料夾，自dist執行時為../src)
  *
+ * 只認檔案(連結跟進)，同名之資料夾不算
+ *
  * @returns {String} 回傳k6腳本之絕對路徑字串，找不到則拋錯
  */
 export function locateK6Script() {
     const here = dirname(fileURLToPath(import.meta.url))
     const cands = [join(here, 'k6Scenario.js'), join(here, '..', 'src', 'k6Scenario.js')]
-    const fp = cands.find((p) => fs.existsSync(p))
+    const fp = cands.find((p) => fsIsFile(p, { followLink: true }))
     if (!fp) throw new Error(`找不到 k6 腳本: ${cands.join(', ')}`)
     return fp
 }

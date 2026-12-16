@@ -3,11 +3,11 @@
 //
 // 請求本體: 網頁以 XMLHttpRequest 送出 Blob 或 ArrayBuffer 時, playwright 之 postDataBuffer 取不到, 故於頁面內攔截 XMLHttpRequest.send 讀出本體回傳,
 //   並加標頭 X-Cap-Id 供對應(opt.interceptXhrBody 為 false 時不攔截; 跨來源之請求加標頭會觸發預檢, 須伺服器允許該標頭)
-import fs from 'node:fs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import chkPath from 'wsemi/src/chkPath.mjs'
 import delay from 'wsemi/src/delay.mjs'
 import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
+import fsExists from 'wsemi/src/fsExists.mjs'
 import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 import fsWriteTextAtomic from 'wsemi/src/fsWriteTextAtomic.mjs'
 import wpw from 'w-playwright'
@@ -252,7 +252,7 @@ async function capture(fpOut, opt = {}) {
 
     //上次之結果須在寫入 fpOut 之前讀取: fpBase 與 fpOut 為同一檔案時, 先寫會覆寫基準而與自己比對
     let reqsBase = null
-    if (fpBase && fs.existsSync(fpBase)) {
+    if (fpBase && fsExists(fpBase)) {
         const r = fsReadJson(fpBase)
         const base = r.success
         if (base) {
