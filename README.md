@@ -147,7 +147,7 @@ test()
     })
 ```
 
-> 僅支援 Windows：k6 為 Windows 版；依埠找監聽之行程經 wsemi 之 `execProcessPortPidsSync`（`netstat -ano`，查無或失敗再以 `Get-NetTCPConnection` 確認，判定不依 netstat 之狀態欄），各行程之資源經 wsemi 之 `execProcessListSync` 取得（PowerShell 一次列舉全部行程）。
+> 僅支援 Windows：k6 為 Windows 版；依埠找監聽之行程經 wsemi 之 `execProcessPortPids`（`netstat -ano`，查無或失敗再以 `Get-NetTCPConnection` 確認，判定不依 netstat 之狀態欄），各行程之資源經 wsemi 之 `execProcessList` 取得（PowerShell 一次列舉全部行程）。
 
 #### 設計
 本套件不含任何特定系統之請求、登入或編碼，由使用方以依賴注入提供：

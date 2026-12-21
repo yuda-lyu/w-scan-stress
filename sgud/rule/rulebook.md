@@ -22,7 +22,7 @@
 | 寫入/讀取失敗之取原因與訊息(`errReason`、`writeError`、`readError`) | `src/scenario.mjs`(R20) | `WScanStress.mjs`、`capture.mjs`、`report.mjs` 只匯入不重寫 |
 | 瀏覽器擷取 | `src/capture.mjs`(經 `w-scan-stress/src/capture.mjs` 引用,不在 `dist` 內) | — |
 
-- 已知限制:①僅 Windows(k6 之 Windows 版、依埠找行程經 wsemi `execProcessPortPidsSync`〔`netstat`＋`Get-NetTCPConnection`,見 R15〕、行程清單經 wsemi `execProcessListSync`〔PowerShell〕、`tar.exe`).②主函數捕捉不到 Ctrl+C/行程被終止:此時 `finally` 不執行,session 未釋放且結果資料夾內 `.manifest.json`(含 session 之值)留存,須使用方自行處理(README〈Notes〉).③`capture.mjs` 經 `w-playwright`(自有套件,帶入 `playwright-core` 精確版 1.64.1;見 R16)啟動 Chromium 系瀏覽器並需其瀏覽器,`dist`(`main`)不含之.④k6 取得走清單之版本標籤資產網址(不查 GitHub API),主幹模式連網時每次呼叫先取一次 `raw.githubusercontent.com` 之主幹清單(2026-10-29 起,見 R14).
+- 已知限制:①僅 Windows(k6 之 Windows 版、依埠找行程經 wsemi `execProcessPortPids`(`useSync: true`)〔`netstat`＋`Get-NetTCPConnection`,見 R15〕、行程清單經 wsemi `execProcessList`(`useSync: true`)〔PowerShell〕、`tar.exe`).②主函數捕捉不到 Ctrl+C/行程被終止:此時 `finally` 不執行,session 未釋放且結果資料夾內 `.manifest.json`(含 session 之值)留存,須使用方自行處理(README〈Notes〉).③`capture.mjs` 經 `w-playwright`(自有套件,帶入 `playwright-core` 精確版 1.64.1;見 R16)啟動 Chromium 系瀏覽器並需其瀏覽器,`dist`(`main`)不含之.④k6 取得走清單之版本標籤資產網址(不查 GitHub API),主幹模式連網時每次呼叫先取一次 `raw.githubusercontent.com` 之主幹清單(2026-10-29 起,見 R14).
 
 ## 1. 規則(程式碼須長成什麼樣)
 
@@ -57,7 +57,7 @@
 
 ### R05 子行程與同步指令:失敗要收尾、輸出要夠大
 
-- 內容:①每個 `spawn` 須掛 `error` 事件,spawn 失敗(ENOENT/EACCES/EPERM,Windows 對非執行檔為同步拋 `spawn UNKNOWN`)時關閉寫入串流並 reject 帶明確訊息,不得成為未捕捉例外;`k6.log` 之寫入串流 `error` 須**先於 spawn** 掛上,`end` 回呼帶出之錯誤亦 reject(不得誤 resolve).②呼叫端以 `try/finally` 停止取樣器(`startSampler` 之計時器不得留著).③子行程一律 `windowsHide: true`(2026-12-04,第 896 項).本套件直接起子行程者只剩 `runK6` 之 `spawn`;版本查詢經 wsemi `execCli`(逾時 30 秒並終止行程樹),監聽者與行程清單經 wsemi(`execProcessPortPidsSync`、`execProcessListSync`),其 `maxBuffer` 與隱藏視窗由 wsemi 擁有;不再執行 `tasklist`.④批次檔(`.cmd`/`.bat`)之 `k6Path` 拒收(`runK6` 之 `spawn` 無法啟動,須於取 session 前拋錯,不得因版本查詢能經 cmd 執行而放行).⑤`taskkill`/終止行程不在本套件範圍(k6 隨 stdio 結束,Ctrl+C 時同主控台一併中止).
+- 內容:①每個 `spawn` 須掛 `error` 事件,spawn 失敗(ENOENT/EACCES/EPERM,Windows 對非執行檔為同步拋 `spawn UNKNOWN`)時關閉寫入串流並 reject 帶明確訊息,不得成為未捕捉例外;`k6.log` 之寫入串流 `error` 須**先於 spawn** 掛上,`end` 回呼帶出之錯誤亦 reject(不得誤 resolve).②呼叫端以 `try/finally` 停止取樣器(`startSampler` 之計時器不得留著).③子行程一律 `windowsHide: true`(2026-12-04,第 896 項).本套件直接起子行程者只剩 `runK6` 之 `spawn`;版本查詢經 wsemi `execCli`(逾時 30 秒並終止行程樹),監聽者與行程清單經 wsemi(`execProcessPortPids`(`useSync: true`)、`execProcessList`(`useSync: true`)),其 `maxBuffer` 與隱藏視窗由 wsemi 擁有;不再執行 `tasklist`.④批次檔(`.cmd`/`.bat`)之 `k6Path` 拒收(`runK6` 之 `spawn` 無法啟動,須於取 session 前拋錯,不得因版本查詢能經 cmd 執行而放行).⑤`taskkill`/終止行程不在本套件範圍(k6 隨 stdio 結束,Ctrl+C 時同主控台一併中止).
 - 盤點:`grep -nE "\b(spawn|spawnSync|execSync|execFile|execFileSync|exec)\(|execCli\(" src/*.mjs`(應只有 `k6.mjs` 之 `spawn` 一處與 `execCli` 一處;`windowsHide: true` 在 `spawn` 之選項).
 - 站點全集與判準:`src/k6.mjs` 之 `runK6`(已套 ①③)、`k6Version`(`execCli`,已套 ③④);`src/procStat.mjs`(不直接起子行程,已套 ③);取樣器停止見 `WScanStress` 之 `finally`(已套 ②).
 - 對應:`test/unit-k6.test.mjs`(spawn 失敗、批次檔、windowsHide)、`test/unit-procStat.test.mjs`(取樣所起子行程皆 windowsHide)、`test/unit-WScanStress.test.mjs`.
@@ -141,15 +141,15 @@
 ### R15 依埠找監聽行程:不自行解析 netstat,失敗不得與「無人監聽」同形(2026-10-30,主控經驗第三十七節)
 
 - 背景:本機 OS(Windows 11 26300＋KB5127936)之系統回報 TCP 連線狀態值錯誤,`netstat -ano` 整列漏列新起之監聽(修前實測:本程序在 `127.0.0.1`、`0.0.0.0`、`::` 各監聽 5 次,netstat 列出 0/15,舊 `pidOfPort` 查得 0/15,回 `''`),對外連線反列 `LISTENING`.以 netstat 之 `LISTENING` 判斷「誰在監聽某埠」者皆誤判.
-- 內容:①依埠找監聽行程只經 wsemi 的 `execProcessPortPidsSync`(Windows 先 `netstat -ano`,查無或失敗再以 `Get-NetTCPConnection -LocalPort` 確認;判定不依狀態欄,以遠端位址為萬用位址且遠端埠 0 判監聽);本套件不自行呼叫或解析 `netstat`,不以 `LISTENING` 字樣判斷.②**查詢失敗不得與無人監聽同形**:`pidOfPort(port)` 回 PID 數字陣列(去重、由小到大),`[]` 只代表已確認無人;查詢失敗與埠號不合法一律拋錯(訊息取自 wsemi `execProcessPortPidsSync(…, { returnDetail: true })` 回傳物件之 `msg`,`ok` 為假即拋;2026-12-15 起,原以 `onTrace` 之 `settle.msg` 取);埠號須為 1~65535 之整數(十進位數字字串亦可,判定同 wsemi `iseint` 之 `port`;2026-12-04 第 896 項;小數、`'0x1F90'`、`undefined` 皆拋錯).③`snapProcs` 逐鍵 `try/catch`:無人監聽或行程清單取不到為 `null`(舊形不變);行程資源:PID 經 wsemi `isPidAlive` 篩選後,**一次取樣只列舉一次** wsemi `execProcessListSync`(`memMb` = 工作集位元組/1048576 四捨五入,`cpuSec` = `cpuMs`/1000 捨去;原以 `tasklist /V`);查詢失敗為 `{ error: <原因字串> }`,不使整次取樣中斷、不使壓測失敗(資源記錄為輔助資訊).④失敗須沿呼叫鏈可見:`WScanStress` 於施壓前、後各自 `log` 失敗行程與原因(`listSnapErrors`);`sys.json` 保留 `{ error }`;`report.mjs` 之 `cpuOf`、`memTxt` 遇 `error` 者回 `null`/`-`(不得算出 `NaN`,R13④),明細列出「施壓前/後查詢監聽行程失敗」與原因.⑤同一埠有多個行程監聽時取 PID 最小者(已排序,故前後兩次取樣取同一個,`cpuOf` 之 PID 相等判斷才成立);其餘 PID 不記錄(取捨:一個服務鍵名對應一個行程;多行程共用一埠屬罕見情形).⑥耗時:本機 OS 上新起之監聽與無人之埠每次約 0.8~1.2 秒(netstat 查無後轉 PowerShell 冷啟動),每級施壓前後各一次、每埠一次;`sec` 於 `procAfter` 取樣之前計得,故不受影響;`spawnSync` 期間阻塞事件迴圈,但此時取樣器已停(`procAfter`)或尚未啟(`procBefore`).⑦`pid` 於 `sys.json` 仍為字串(`procStat(pid)` 介面不變);`pidOfPort` 之 `opt`(`exec`、`platform`)與 `procStat`/`snapProcs` 之 `opt.listProcs` 僅供測試注入.
-- 盤點:`grep -nE "netstat|LISTENING|ESTABLISHED|TIME_WAIT|Get-NetTCP" src/*.mjs`(程式碼行應無 `netstat` 之執行與解析,僅註解);`grep -n "execProcessPortPidsSync" src/*.mjs`;連線計數類站點:`grep -nE "ESTABLISHED|TIME_WAIT|connections" src/*.mjs`(應無).
+- 內容:①依埠找監聽行程只經 wsemi 的 `execProcessPortPids`(`useSync: true`)(Windows 先 `netstat -ano`,查無或失敗再以 `Get-NetTCPConnection -LocalPort` 確認;判定不依狀態欄,以遠端位址為萬用位址且遠端埠 0 判監聽);本套件不自行呼叫或解析 `netstat`,不以 `LISTENING` 字樣判斷.②**查詢失敗不得與無人監聽同形**:`pidOfPort(port)` 回 PID 數字陣列(去重、由小到大),`[]` 只代表已確認無人;查詢失敗與埠號不合法一律拋錯(訊息取自 wsemi `execProcessPortPids(…, { useSync: true, returnDetail: true })` 回傳物件之 `msg`,`ok` 為假即拋;2026-12-15 起,原以 `onTrace` 之 `settle.msg` 取);埠號須為 1~65535 之整數(十進位數字字串亦可,判定同 wsemi `iseint` 之 `port`;2026-12-04 第 896 項;小數、`'0x1F90'`、`undefined` 皆拋錯).③`snapProcs` 逐鍵 `try/catch`:無人監聽或行程清單取不到為 `null`(舊形不變);行程資源:PID 經 wsemi `isPidAlive` 篩選後,**一次取樣只列舉一次** wsemi `execProcessList`(`useSync: true`)(`memMb` = 工作集位元組/1048576 四捨五入,`cpuSec` = `cpuMs`/1000 捨去;原以 `tasklist /V`);查詢失敗為 `{ error: <原因字串> }`,不使整次取樣中斷、不使壓測失敗(資源記錄為輔助資訊).④失敗須沿呼叫鏈可見:`WScanStress` 於施壓前、後各自 `log` 失敗行程與原因(`listSnapErrors`);`sys.json` 保留 `{ error }`;`report.mjs` 之 `cpuOf`、`memTxt` 遇 `error` 者回 `null`/`-`(不得算出 `NaN`,R13④),明細列出「施壓前/後查詢監聽行程失敗」與原因.⑤同一埠有多個行程監聽時取 PID 最小者(已排序,故前後兩次取樣取同一個,`cpuOf` 之 PID 相等判斷才成立);其餘 PID 不記錄(取捨:一個服務鍵名對應一個行程;多行程共用一埠屬罕見情形).⑥耗時:本機 OS 上新起之監聽與無人之埠每次約 0.8~1.2 秒(netstat 查無後轉 PowerShell 冷啟動),每級施壓前後各一次、每埠一次;`sec` 於 `procAfter` 取樣之前計得,故不受影響;`spawnSync` 期間阻塞事件迴圈,但此時取樣器已停(`procAfter`)或尚未啟(`procBefore`).⑦`pid` 於 `sys.json` 仍為字串(`procStat(pid)` 介面不變);`pidOfPort` 之 `opt`(`exec`、`platform`)與 `procStat`/`snapProcs` 之 `opt.listProcs` 僅供測試注入.
+- 盤點:`grep -nE "netstat|LISTENING|ESTABLISHED|TIME_WAIT|Get-NetTCP" src/*.mjs`(程式碼行應無 `netstat` 之執行與解析,僅註解);`grep -n "execProcessPortPids" src/*.mjs`;連線計數類站點:`grep -nE "ESTABLISHED|TIME_WAIT|connections" src/*.mjs`(應無).
 - 站點全集與判準:
 
 | 站點 | 作法 | 判準 |
 | --- | --- | --- |
-| `src/procStat.mjs` `pidOfPort` | 轉呼叫 `execProcessPortPidsSync`,失敗拋錯 | 已套 |
+| `src/procStat.mjs` `pidOfPort` | 轉呼叫 `execProcessPortPids`(`useSync: true`),失敗拋錯 | 已套 |
 | `src/procStat.mjs` `snapProcs` | 逐鍵取最小 PID,`{ error }` 記錄失敗 | 已套 |
-| `src/procStat.mjs` `procStat`(`execProcessListSync`) | 以 PID 取記憶體與處理器時間,不涉 TCP 連線狀態 | 刻意不套(不受狀態錯置影響;失敗仍為 `null`,未與無人監聽區分:清單取不到之原因不屬本規則) |
+| `src/procStat.mjs` `procStat`(`execProcessList`(`useSync: true`)) | 以 PID 取記憶體與處理器時間,不涉 TCP 連線狀態 | 刻意不套(不受狀態錯置影響;失敗仍為 `null`,未與無人監聽區分:清單取不到之原因不屬本規則) |
 | `src/WScanStress.mjs` 兩處 `snapProcs` | 施壓前、後各 `log` 失敗行程 | 已套 |
 | `src/report.mjs` `cpuOf`、`memTxt`、明細 | `error` 者不計並列原因 | 已套 |
 | 純計數連線 | 本套件無(`k6` 之連線失敗比例取自 k6 自己的 `http_req_failed` 指標,不讀 netstat) | 不涉及 |
@@ -228,7 +228,7 @@
 
 ### R20 檔案之存在、讀取、寫入與刪除經 wsemi,失敗政策逐站不變;取原因與格式輔助各只一份(2026-12-15,ws1221)
 
-- 內容:①檔案存在判斷用 wsemi `fsExists`(`lstat`,連結本身算有,懸空連結亦為真)或 `fsIsFile`(預設不跟進連結;須與 `fs.existsSync` 同樣跟進連結者給 `{ followLink: true }`);判斷結果須含系統錯誤碼者不用只回布林之函數.②讀文字經 `fsReadText`(等同 `readFileSync(fp, 'utf8')`,不處理 BOM,故解析結果與改前相同;回 `{ success | error }`,Error 保留 `code`).③寫文字經 `fsWriteTextAtomic`(同夾暫存檔後改名,回 `{ success | error }`、不拋錯;結果夾內之檔一律 `createParent: false`,維持「上層資料夾不存在即失敗、不重建」之改前流程).④刪檔經 `fsDeleteFileSafe`(不存在視為成功,占用類錯誤重試,資料夾或連結回 error).⑤**失敗之處置逐站維持改前**:改前拋錯者仍拋、改前記日誌續行者仍續行;訊息由 Node 原生(含路徑)改為 `writeError`/`readError` 之 `無法寫入|讀取 <檔名>: <原因>` 與日誌之 `<原因>`,不帶路徑(V20);原子寫入使失敗不再留下半份檔.⑥取原因只有 `scenario.mjs` 之 `errReason(e, fallback)`(字串→原文,Error→`code`,否則 fallback),`writeError`、`readError`、`無法刪除清單檔`、`無法更新 meta.json` 之日誌共用,不另寫(原 `WScanStress.mjs` 之 `reasonOf` 已併入).⑦報告與對照共用之 `g`、`ms`、`pad`、`padL` 只在 `fmt.mjs`.⑧不自寫已有之檢測:base64 判定經 wsemi `isb64`(R06),依埠找監聽行程經 `execProcessPortPidsSync`(R15).
+- 內容:①檔案存在判斷用 wsemi `fsExists`(`lstat`,連結本身算有,懸空連結亦為真)或 `fsIsFile`(預設不跟進連結;須與 `fs.existsSync` 同樣跟進連結者給 `{ followLink: true }`);判斷結果須含系統錯誤碼者不用只回布林之函數.②讀文字經 `fsReadText`(等同 `readFileSync(fp, 'utf8')`,不處理 BOM,故解析結果與改前相同;回 `{ success | error }`,Error 保留 `code`).③寫文字經 `fsWriteTextAtomic`(同夾暫存檔後改名,回 `{ success | error }`、不拋錯;結果夾內之檔一律 `createParent: false`,維持「上層資料夾不存在即失敗、不重建」之改前流程).④刪檔經 `fsDeleteFileSafe`(不存在視為成功,占用類錯誤重試,資料夾或連結回 error).⑤**失敗之處置逐站維持改前**:改前拋錯者仍拋、改前記日誌續行者仍續行;訊息由 Node 原生(含路徑)改為 `writeError`/`readError` 之 `無法寫入|讀取 <檔名>: <原因>` 與日誌之 `<原因>`,不帶路徑(V20);原子寫入使失敗不再留下半份檔.⑥取原因只有 `scenario.mjs` 之 `errReason(e, fallback)`(字串→原文,Error→`code`,否則 fallback),`writeError`、`readError`、`無法刪除清單檔`、`無法更新 meta.json` 之日誌共用,不另寫(原 `WScanStress.mjs` 之 `reasonOf` 已併入).⑦報告與對照共用之 `g`、`ms`、`pad`、`padL` 只在 `fmt.mjs`.⑧不自寫已有之檢測:base64 判定經 wsemi `isb64`(R06),依埠找監聽行程經 `execProcessPortPids`(`useSync: true`)(R15).
 - 盤點(命中須只剩下表所列):`grep -nE "\bfs\.[a-zA-Z]+\(" src/*.mjs`;`grep -nE "fsExists|fsIsFile|fsReadText|fsWriteTextAtomic|fsDeleteFileSafe" src/*.mjs`;`grep -nE "^const (ms|pad|padL|g) = " src/*.mjs`(須無);`grep -n "reasonOf" src/*.mjs`(須無).
 - 站點全集與判準:
 
@@ -284,7 +284,7 @@
   ①k6 改經 `ensureBins`(wsemi `fsEnsureBins`)依 `bin/manifest.json` 取得並校驗;移除 `src/download.mjs`(`ensureTool`/`ensureAllTools`/`findLatestCached`/`installVerDir`/`cmpVerDesc`)與 `config.mjs` 之 `TOOLS`、`test/unit-download.test.mjs`.
   ②移除選項 `fdTools`(k6 存放資料夾);快取改 `<套件根>/bin-cache/<sha256>/k6.exe`,位置由 `W_BIN_CACHE`/`ensureBins({ cacheDir })` 決定;給了 `fdTools` 不報錯但不讀取(有測試);`fdOut/tools/` 不再產生.
   ③`offline: true` 改為「只用快取與 `W_BIN_MIRROR`」,不再「沿用快取中最新版本」(缺清單所載版本之 k6 → `E_OFFLINE_MISSING`).
-- 第 3 次(2026-10-30,依埠找監聽行程改經 wsemi 1.9.32 之 `execProcessPortPidsSync`,原則 14:不留相容層;版本未動;詳 R15):
+- 第 3 次(2026-10-30,依埠找監聽行程改經 wsemi 1.9.32 之 `execProcessPortPids`(`useSync: true`),原則 14:不留相容層;版本未動;詳 R15):
   ①相依 `wsemi` 升 `^1.9.32`.
   ②`src/procStat.mjs`(內部模組,不經主函數匯出)之 `pidOfPort(port)`:回傳由 PID 字串(找不到與查詢失敗皆 `''`)改為 PID 數字陣列(由小到大,`[]`＝已確認無人),查詢失敗與埠號不合法改為拋錯;埠號須為 Number 整數(原 `Number(port)` 轉換,字串型數字不再接受);`snapProcs(kpSvcPort, opt)` 新增查詢失敗之 `{ error }` 形;新增 `listSnapErrors`.
   ③`sys.json` 之 `procBefore`、`procAfter` 之值新增 `{ error: <原因> }` 形(舊形 `{pid,memMb,cpuSec}`、`null` 不變,`pid` 仍為字串);報告明細新增「施壓前/後查詢監聽行程失敗」列;日誌新增同義訊息.
@@ -292,7 +292,7 @@
   ⑤本機 OS(netstat 漏列新起之監聽)上,修前 `procPorts` 之資源欄全為 `-`(誤判無人監聽),修後可取得;代價為每埠每次查詢約 1 秒(施壓前、後各一次).
   ④新增 `WScanStress.ensureBins`、`src/ensureBins.mjs`、環境變數 `W_BIN_CACHE`/`W_BIN_MIRROR`/`W_BIN_OFFLINE`、相依 `wsemi`、`toolg/genBinManifest.mjs`;`npm test` 不再下載 k6(實跑所需之 k6 見 R09 ⑤).
 - 第 5 次(2026-12-04,第 896 項,k6 輸出遮蔽、opt 判型與改用 wsemi;版本未動;逐項見 README〈Breaking changes〉;詳 R03、R05、R15、R18):
-  ①相依 `wsemi` 升 `^1.9.102`.②k6 之 stdout/stderr 遮蔽 session 值後以列為單位寫入 `k6.log` 與主控台;report.txt 亦遮蔽.③opt 經 `getOptReader`(非一般物件拒、繼承屬性不讀、`null` 視為未給);數值類不收布林/`'0x10'`、收數字字串;`gap` 超限取預設;`label` 尾點/空白拒;`k6Path`/`offline` 嚴格;`ramp`/`dur` 須為字串;`procPorts` 假值拒.④`ensureBins` 非一般物件 `E_ARG`.⑤`k6Version` 非同步、批次檔拒;行程資源改 `execProcessListSync`.
+  ①相依 `wsemi` 升 `^1.9.102`.②k6 之 stdout/stderr 遮蔽 session 值後以列為單位寫入 `k6.log` 與主控台;report.txt 亦遮蔽.③opt 經 `getOptReader`(非一般物件拒、繼承屬性不讀、`null` 視為未給);數值類不收布林/`'0x10'`、收數字字串;`gap` 超限取預設;`label` 尾點/空白拒;`k6Path`/`offline` 嚴格;`ramp`/`dur` 須為字串;`procPorts` 假值拒.④`ensureBins` 非一般物件 `E_ARG`.⑤`k6Version` 非同步、批次檔拒;行程資源改 `execProcessList`(`useSync: true`).
 - 第 4 次(2026-12-04,第 866 項,結果資料夾名之時間改 wsemi `date2str`;版本未動;詳 R17):
   ①相依 `wsemi` 升 `^1.9.98`;`src/` 不再 `import dayjs`,`dist` 不再內嵌 dayjs.
   ②系統時間無效或換算後之本機年份超出 0000～9999 時於取得 k6、取 session 之前拒絕(原照常執行並建怪名夾;無效時間則取得 session 後拋 `RangeError`).
