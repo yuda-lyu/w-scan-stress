@@ -3,6 +3,7 @@
 import { basename } from 'node:path'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import isb64 from 'wsemi/src/isb64.mjs'
+import isestr from 'wsemi/src/isestr.mjs'
 import fsExists from 'wsemi/src/fsExists.mjs'
 import fsReadText from 'wsemi/src/fsReadText.mjs'
 import fsWriteTextAtomic from 'wsemi/src/fsWriteTextAtomic.mjs'
@@ -24,8 +25,16 @@ const dense = (a) => Array.from(a)
 const isEq = (v) => v === null || typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))
 
 
-//codeOf, 錯誤物件(wsemi 檔案函數結果之 error、瀏覽器介面之錯誤等)所帶之錯誤碼, 無則 ''
-export const codeOf = (e) => (e && typeof e === 'object' && e.code ? e.code : '')
+//codeOf, 錯誤物件(wsemi 檔案函數結果之 error、瀏覽器介面之錯誤等)所帶之錯誤碼(非空字串), 無則 ''; 只讀一次, 讀取即拋錯(存取器、已撤銷之 Proxy)亦為 '', 不使錯誤處理途中再拋錯
+export const codeOf = (e) => {
+    try {
+        const code = e && typeof e === 'object' ? e.code : ''
+        return isestr(code) ? code : ''
+    }
+    catch {
+        return ''
+    }
+}
 
 
 /**

@@ -251,6 +251,7 @@ catch (err) {
 - 更新 k6（維護者）：`node toolg/genBinManifest.mjs`（查 k6 官方最新版 → 下載 Windows zip 與廠商公告之 checksums 檔 → 核對 sha256、大小 → 自算解出之 `k6.exe` 之校驗值 → 寫入 `bin/manifest.json`）；`--tag v2.3.0` 指定版本，`--dry` 乾跑（不寫檔，只印結果與相對現行清單之差異）。產生後跑測試，再推 GitHub 主幹即生效；包內基準清單於下次發布時更新。
 
 #### Breaking changes
+- **Error codes** (versions later than 1.0.80): the `code` of a thrown error is always a non-empty string. An original error whose `code` is not a non-empty string (for example the numeric `code` of a `DOMException`) or cannot be read now counts as having no code. Before, such a value was copied as is, or a new error was thrown while the message was being built.
 - **Stricter option checks and value-free messages** (versions later than 1.0.79):
   - `mode` must be `'level'` or `'smoke'`; anything else (`'Smoke'`, `'smoke '`, `''`, `true`, …) is now rejected. Previously it silently ran the full level-by-level load test.
   - Options that decide what load is applied, where results are written or how it runs are read strictly (absent → default; invalid or unreadable → rejected). Error messages are reformatted to `invalid opt.<key>: must …` and no longer echo the input values or user paths; anything that matched the old text must be updated. Console output likewise names the option instead of printing paths.

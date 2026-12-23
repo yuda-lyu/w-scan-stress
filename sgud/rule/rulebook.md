@@ -19,7 +19,7 @@
 | 資源記錄 | `src/procStat.mjs` | — |
 | 文字報告、對照 | `src/report.mjs`、`src/compare.mjs` | — |
 | 報告與對照共用之格式輔助(`g`、`ms`、`pad`、`padL`) | `src/fmt.mjs`(內部,不經主函數匯出,README 與 `dist` 不引用;R20) | `report.mjs`、`compare.mjs` 只匯入不重寫 |
-| 寫入/讀取失敗之取原因與訊息(`errReason`、`writeError`、`readError`) | `src/scenario.mjs`(R20) | `WScanStress.mjs`、`capture.mjs`、`report.mjs` 只匯入不重寫 |
+| 寫入/讀取失敗之取原因與訊息(`errReason`、`writeError`、`readError`)與取錯誤碼(`codeOf`:只收非空字串,讀取即拋錯視為無碼) | `src/scenario.mjs`(R20) | `WScanStress.mjs`、`capture.mjs`、`report.mjs` 只匯入不重寫 |
 | 瀏覽器擷取 | `src/capture.mjs`(經 `w-scan-stress/src/capture.mjs` 引用,不在 `dist` 內) | — |
 
 - 已知限制:①僅 Windows(k6 之 Windows 版、依埠找行程經 wsemi `execProcessPortPids`(`useSync: true`)〔`netstat`＋`Get-NetTCPConnection`,見 R15〕、行程清單經 wsemi `execProcessList`(`useSync: true`)〔PowerShell〕、`tar.exe`).②主函數捕捉不到 Ctrl+C/行程被終止:此時 `finally` 不執行,session 未釋放且結果資料夾內 `.manifest.json`(含 session 之值)留存,須使用方自行處理(README〈Notes〉).③`capture.mjs` 經 `w-playwright`(自有套件,其精確版之 `playwright-core` 由它帶入;見 R16)啟動 Chromium 系瀏覽器並需其瀏覽器,`dist`(`main`)不含之.④k6 取得走清單之版本標籤資產網址(不查 GitHub API),主幹模式連網時每次呼叫先取一次 `raw.githubusercontent.com` 之主幹清單(2026-10-29 起,見 R14).

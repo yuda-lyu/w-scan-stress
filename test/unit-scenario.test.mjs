@@ -478,6 +478,21 @@ describe('scenario: maskDeep、maskFile、releaseAll', function () {
             assert.equal(errReason(v), '寫入失敗', String(v))
             assert.equal(errReason(v, '刪除失敗'), '刪除失敗', String(v))
         }
+        //錯誤碼須為非空字串且可讀取: 讀取即拋錯、已撤銷之 Proxy、物件、Symbol、數字皆視為無錯誤碼, 不外拋
+        let revoked = Proxy.revocable({}, {})
+        revoked.revoke()
+        let thrower = Object.defineProperty(new Error('x'), 'code', {
+            get() {
+                throw new Error('code-boom')
+            },
+        })
+        for (let v of [thrower, revoked.proxy, Object.assign(new Error('x'), { code: { a: 1 } }), Object.assign(new Error('x'), { code: Symbol('s') }), Object.assign(new Error('x'), { code: 8 })]) {
+            assert.equal(errReason(v), '寫入失敗')
+            assert.equal(writeError('meta.json', v).message, '無法寫入 meta.json: 寫入失敗')
+            assert.equal(writeError('meta.json', v).code, undefined)
+            assert.equal(readError('k6.log', v).message, '無法讀取 k6.log: 讀取失敗')
+            assert.equal(readError('k6.log', v).code, undefined)
+        }
         let e1 = writeError('meta.json', Object.assign(new Error('EPERM: rename \'C:\\x\\meta.json\''), { code: 'EPERM' }))
         assert.equal(e1.message, '無法寫入 meta.json: EPERM')
         assert.equal(e1.code, 'EPERM')
