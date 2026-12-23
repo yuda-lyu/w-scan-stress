@@ -32,12 +32,12 @@ describe('config: normOpt', function () {
         assert.notEqual(r.gate, GATE)
     })
 
-    it('smoke: levels 固定為 [1] 且不檢核; 其他 mode 值視為 level', function () {
+    it('smoke: levels 固定為 [1] 且不檢核; 其他 mode 值即拒', function () {
         //規則: smoke時levels固定為[1], label預設smoke
         let r = normOpt({ mode: 'smoke', levels: [0, 'x'] })
         assert.deepEqual([r.mode, r.levels, r.label], ['smoke', [1], 'smoke'])
-        //規則: mode為其他值視為level
-        assert.equal(normOpt({ mode: 'other' }).mode, 'level')
+        //規則: mode給了而非level、smoke即拒, 不得視為level
+        assert.throws(() => normOpt({ mode: 'other' }), { message: 'invalid opt.mode: must be one of \'level\', \'smoke\'' })
     })
 
     it('levels: 數字字串轉為數字, 標籤由級距組成', function () {
@@ -46,14 +46,14 @@ describe('config: normOpt', function () {
         assert.deepEqual([r.levels, r.label], [[10, 25], '10-25'])
         //規則: 非正整數、空陣列、非陣列、稀疏陣列之空位者拋錯並指出欄位
         for (let v of [[], [0], [1.5], ['x'], [''], [-1], 10, 'abc', [, 1], new Array(2)]) { // eslint-disable-line no-sparse-arrays
-            assert.throws(() => normOpt({ levels: v }), /opt\.levels 須為正整數之非空陣列/, JSON.stringify(v))
+            assert.throws(() => normOpt({ levels: v }), /^Error: invalid opt\.levels(\[\d+\])?: must be a (non-empty array of positive integers|positive integer)$/, JSON.stringify(v))
         }
     })
 
     it('levels 不得重複(各級以人數命名輸出資料夾, 重複者會互相覆寫)', function () {
         //規則: 重複之級距拋錯(含數字與數字字串同值)
         for (let v of [[1, 1], [10, 25, 10], ['10', 10]]) {
-            assert.throws(() => normOpt({ levels: v }), /opt\.levels 不得重複/, JSON.stringify(v))
+            assert.throws(() => normOpt({ levels: v }), /^Error: invalid opt\.levels\[\d+\]: must not duplicate an earlier level$/, JSON.stringify(v))
         }
         //規則: 不要求遞增, 依給定順序逐級
         assert.deepEqual(normOpt({ levels: [50, 10] }).levels, [50, 10])
@@ -105,8 +105,8 @@ describe('config: normOpt', function () {
             }
         }
         //規則: gate須為物件
-        assert.throws(() => normOpt({ gate: [] }), /opt\.gate 須為物件/)
-        assert.throws(() => normOpt({ gate: 'x' }), /opt\.gate 須為物件/)
+        assert.throws(() => normOpt({ gate: [] }), { message: 'invalid opt.gate: must be a readable object' })
+        assert.throws(() => normOpt({ gate: 'x' }), { message: 'invalid opt.gate: must be a readable object' })
     })
 
     it('label: 不含路徑分隔與檔名禁用字元', function () {
@@ -120,7 +120,7 @@ describe('config: normOpt', function () {
         }
         //規則: 不得超過100字元(結果資料夾之路徑長度有上限, 過長者在取得session後才建立資料夾失敗)
         assert.equal(normOpt({ label: 'x'.repeat(100) }).label.length, 100)
-        assert.throws(() => normOpt({ label: 'x'.repeat(101) }), /opt\.label 不得超過 100 字元/)
+        assert.throws(() => normOpt({ label: 'x'.repeat(101) }), /invalid opt\.label: must be at most 100 characters/)
     })
 
     it('fpPending: 給了而無效即拒(非字串、空字串、純空白、含 NUL)', function () {
@@ -144,18 +144,18 @@ describe('config: normOpt', function () {
         for (let v of [0, 65536, 1.5, '8000x', null]) {
             assert.throws(() => normOpt({ procPorts: { api: v } }), /opt\.procPorts\.api/, String(v))
         }
-        assert.throws(() => normOpt({ procPorts: [] }), /opt\.procPorts 須為物件/)
+        assert.throws(() => normOpt({ procPorts: [] }), { message: 'invalid opt.procPorts: must be a readable object' })
     })
 
     it('數值類不收布林、十六進位寫法與包裝物件', function () {
         //規則: levels、gap、batchPerHost、gate 之門檻、procPorts 之值只收數字與十進位數字字串(true 不當 1, '0x10' 不當 16)
         for (let v of [[true], ['0x10'], ['0b11'], [new Number(5)]]) { // eslint-disable-line no-new-wrappers
-            assert.throws(() => normOpt({ levels: v }), /opt\.levels 須為正整數之非空陣列/, String(v))
+            assert.throws(() => normOpt({ levels: v }), /invalid opt\.levels/, String(v))
         }
-        assert.throws(() => normOpt({ gap: true }), /opt\.gap 須為非負數/)
-        assert.throws(() => normOpt({ gap: '0x10' }), /opt\.gap 須為非負數/)
-        assert.throws(() => normOpt({ batchPerHost: true }), /opt\.batchPerHost 須為正整數/)
-        assert.throws(() => normOpt({ batchPerHost: '0x6' }), /opt\.batchPerHost 須為正整數/)
+        assert.throws(() => normOpt({ gap: true }), /invalid opt\.gap: must be a non-negative number/)
+        assert.throws(() => normOpt({ gap: '0x10' }), /invalid opt\.gap: must be a non-negative number/)
+        assert.throws(() => normOpt({ batchPerHost: true }), /invalid opt\.batchPerHost: must be a positive integer/)
+        assert.throws(() => normOpt({ batchPerHost: '0x6' }), /invalid opt\.batchPerHost: must be a positive integer/)
         assert.throws(() => normOpt({ gate: { p95Ms: '0x10' } }), /opt\.gate\.p95Ms/)
         assert.throws(() => normOpt({ gate: { failRate: true } }), /opt\.gate\.failRate/)
         assert.throws(() => normOpt({ procPorts: { api: '0x50' } }), /opt\.procPorts\.api/)
@@ -195,7 +195,7 @@ describe('config: normOpt', function () {
                     throw new Error('boom')
                 },
             })
-            assert.throws(() => normOpt(o), new RegExp(`opt\\.${k} 讀取失敗`), k)
+            assert.throws(() => normOpt(o), new RegExp(`invalid opt\\.${k}: must be`), k)
         }
     })
 
@@ -215,15 +215,15 @@ describe('config: normOpt', function () {
         assert.throws(() => normOpt({ dur: t }), /opt\.dur/)
         //規則: 只有 undefined、null 視為未給
         for (let v of [false, 0, '']) {
-            assert.throws(() => normOpt({ procPorts: v }), /opt\.procPorts 須為物件/, String(v))
+            assert.throws(() => normOpt({ procPorts: v }), /invalid opt\.procPorts: must be a readable object/, String(v))
         }
         assert.deepStrictEqual(normOpt({ procPorts: null }).procPorts, {})
     })
 
     it('gate、procPorts 給 Map 等非物件者拒收(不得靜默改用預設)', function () {
         //規則: gate、procPorts 須為物件
-        assert.throws(() => normOpt({ gate: new Map([['p95Ms', 1]]) }), /opt\.gate 須為物件/)
-        assert.throws(() => normOpt({ procPorts: new Map([['api', 8000]]) }), /opt\.procPorts 須為物件/)
+        assert.throws(() => normOpt({ gate: new Map([['p95Ms', 1]]) }), { message: 'invalid opt.gate: must be a readable object' })
+        assert.throws(() => normOpt({ procPorts: new Map([['api', 8000]]) }), { message: 'invalid opt.procPorts: must be a readable object' })
     })
 
 })
@@ -238,6 +238,165 @@ describe('config: 常數', function () {
         }
         //規則: 安全閘依據連線失敗比例、內容檢核失敗比例、全部請求之回應時間
         assert.deepEqual(GATE_METRICS, ['http_req_failed', 'app_errors', 'http_req_duration'])
+    })
+
+})
+
+
+describe('config: normOpt 嚴格鍵 × 輸入形態', function () {
+
+    const MODE = 'invalid opt.mode: must be one of \'level\', \'smoke\''
+    const LEVELS = 'invalid opt.levels: must be a non-empty array of positive integers'
+    const LEVEL = (i) => `invalid opt.levels[${i}]: must be a positive integer`
+    const DUP = 'invalid opt.levels[1]: must not duplicate an earlier level'
+    const DUR = 'must be a k6 duration string such as \'30s\', \'3m\' or \'1m30s\''
+    const NUM = 'must be a non-negative number'
+    const INT = 'invalid opt.batchPerHost: must be a positive integer'
+    const PORT = 'invalid opt.procPorts.web: must be an integer from 1 to 65535'
+    const LABEL = 'invalid opt.label: must be a single folder name without path separators, reserved characters, control characters or a trailing dot or space'
+
+    //[鍵, 值併入 opt 之寫法, 自結果取值, 拒收之[值, 訊息], 收下之[值, 結果]]
+    let rows = [
+        ['mode', (v) => ({ mode: v }), (r) => r.mode,
+            [['Smoke', MODE], ['smoke ', MODE], ['', MODE], [true, MODE], [1, MODE], ['ZZMARKER', MODE], [['smoke'], MODE]],
+            [['level', 'level'], ['smoke', 'smoke'], [null, 'level'], [undefined, 'level']]],
+        ['levels', (v) => ({ levels: v }), (r) => r.levels,
+            [['ZZMARKER', LEVELS], ['10', LEVELS], [10, LEVELS], [[], LEVELS], [{}, LEVELS], [[0], LEVEL(0)], [[1, -1], LEVEL(1)], [[1.5], LEVEL(0)], [['ZZMARKER'], LEVEL(0)], [[null], LEVEL(0)], [[true], LEVEL(0)], [['0x10'], LEVEL(0)], [new Array(2), LEVEL(0)], [[5, 5], DUP], [[5, '5'], DUP]],
+            [[['5', 7], [5, 7]], [null, DEFAULTS.levels], [undefined, DEFAULTS.levels]]],
+        ['ramp', (v) => ({ ramp: v }), (r) => r.ramp,
+            [['ZZMARKER', `invalid opt.ramp: ${DUR}`], ['30', `invalid opt.ramp: ${DUR}`], [30, `invalid opt.ramp: ${DUR}`], ['', `invalid opt.ramp: ${DUR}`], ['3x', `invalid opt.ramp: ${DUR}`]],
+            [['1m30s', '1m30s'], [null, DEFAULTS.ramp], [undefined, DEFAULTS.ramp]]],
+        ['dur', (v) => ({ dur: v }), (r) => r.dur,
+            [['ZZMARKER', `invalid opt.dur: ${DUR}`], [3, `invalid opt.dur: ${DUR}`], ['', `invalid opt.dur: ${DUR}`]],
+            [['2m', '2m'], [null, DEFAULTS.dur], [undefined, DEFAULTS.dur]]],
+        ['gap', (v) => ({ gap: v }), (r) => r.gap,
+            [['ZZMARKER', `invalid opt.gap: ${NUM}`], [-1, `invalid opt.gap: ${NUM}`], ['-1', `invalid opt.gap: ${NUM}`], ['', `invalid opt.gap: ${NUM}`], [true, `invalid opt.gap: ${NUM}`], [NaN, `invalid opt.gap: ${NUM}`], [{}, `invalid opt.gap: ${NUM}`]],
+            [['1.5', 1.5], [0, 0], [2147483.647, 2147483.647], [2147483.648, DEFAULTS.gap], [1e12, DEFAULTS.gap], [null, DEFAULTS.gap], [undefined, DEFAULTS.gap]]],
+        ['batchPerHost', (v) => ({ batchPerHost: v }), (r) => r.batchPerHost,
+            [['ZZMARKER', INT], [0, INT], [-1, INT], [1.5, INT], ['', INT], [true, INT]],
+            [['3', 3], [1, 1], [null, DEFAULTS.batchPerHost], [undefined, DEFAULTS.batchPerHost]]],
+        ...['failRate', 'appErrRate', 'p95Ms', 'nameP95Ms'].map((k) => [`gate.${k}`, (v) => ({ gate: { [k]: v } }), (r) => r.gate[k],
+            [['ZZMARKER', `invalid opt.gate.${k}: ${NUM}`], [-1, `invalid opt.gate.${k}: ${NUM}`], ['', `invalid opt.gate.${k}: ${NUM}`], [true, `invalid opt.gate.${k}: ${NUM}`]],
+            [['0.5', 0.5], [0, 0], [null, GATE[k]], [undefined, GATE[k]]]]),
+        ['gate.timeout', (v) => ({ gate: { timeout: v } }), (r) => r.gate.timeout,
+            [['ZZMARKER', `invalid opt.gate.timeout: ${DUR}`], [60, `invalid opt.gate.timeout: ${DUR}`], ['', `invalid opt.gate.timeout: ${DUR}`]],
+            [['5s', '5s'], [null, GATE.timeout], [undefined, GATE.timeout]]],
+        ['gate', (v) => ({ gate: v }), (r) => r.gate,
+            [['ZZMARKER', 'invalid opt.gate: must be a readable object'], [1, 'invalid opt.gate: must be a readable object'], [[], 'invalid opt.gate: must be a readable object'], [new Map(), 'invalid opt.gate: must be a readable object']],
+            [[{}, GATE], [null, GATE], [undefined, GATE]]],
+        ['label', (v) => ({ mode: 'smoke', label: v }), (r) => r.label,
+            [[1, 'invalid opt.label: must be a string'], [{}, 'invalid opt.label: must be a string'], ['ZZMARKER/x', LABEL], ['a'.repeat(101), 'invalid opt.label: must be at most 100 characters']],
+            [['30', '30'], ['a'.repeat(100), 'a'.repeat(100)], ['', 'smoke'], [null, 'smoke'], [undefined, 'smoke']]],
+        ['fpPending', (v) => ({ fpPending: v }), () => 'ok',
+            [[1, 'invalid opt.fpPending'], ['', 'invalid opt.fpPending'], ['   ', 'invalid opt.fpPending'], ['ZZMARKER\u0000x', 'invalid opt.fpPending']],
+            [['30', 'ok'], [null, 'ok'], [undefined, 'ok']]],
+        ['procPorts', (v) => ({ procPorts: v }), (r) => r.procPorts,
+            [['ZZMARKER', 'invalid opt.procPorts: must be a readable object'], [8090, 'invalid opt.procPorts: must be a readable object'], [[8090], 'invalid opt.procPorts: must be a readable object']],
+            [[{}, {}], [null, {}], [undefined, {}]]],
+        ['procPorts.web', (v) => ({ procPorts: { web: v } }), (r) => r.procPorts.web,
+            [['ZZMARKER', PORT], [0, PORT], [65536, PORT], [1.5, PORT], ['', PORT], [null, PORT], [undefined, PORT]],
+            [['8090', 8090], [1, 1], [65535, 65535]]],
+    ]
+
+    let msgOf = (opt) => {
+        try {
+            normOpt(opt)
+        }
+        catch (err) {
+            return err.message
+        }
+        return ''
+    }
+
+    for (let [key, wrap, get, bad, good] of rows) {
+        it(`${key}: 無效值以固定訊息拒收(不帶值), 有效值與未給照收`, function () {
+            for (let [v, msg] of bad) {
+                let m = msgOf(wrap(v))
+                //規則: 決定施壓內容、寫入目標與執行方式之鍵給了而無效即拒(rulebook R03); 訊息為 invalid opt.<鍵>: must be …, 不帶傳入之值(dspec V19、V20)
+                if (key === 'fpPending') assert.match(m, /^invalid opt\.fpPending: must (be|not contain) /, String(v))
+                else assert.equal(m, msg, `${key} ${String(v)}`)
+                assert.ok(!m.includes('ZZMARKER'), m)
+            }
+            for (let [v, want] of good) {
+                //規則: 未給(undefined、null)取預設; 數字字串收下並轉為數字
+                assert.deepStrictEqual(get(normOpt(wrap(v))), want, `${key} ${String(v)}`)
+            }
+        })
+    }
+
+    it('各鍵讀取拋錯即拒(固定訊息, 不帶原訊息)', function () {
+        let thrower = (o, k) => Object.defineProperty(o, k, {
+            enumerable: true,
+            get() {
+                throw new Error('ZZMARKER')
+            },
+        })
+        let cases = [
+            ...['mode', 'levels', 'ramp', 'dur', 'gap', 'batchPerHost', 'gate', 'label', 'fpPending', 'procPorts'].map((k) => [k, thrower({}, k), k]),
+            ...['failRate', 'appErrRate', 'p95Ms', 'nameP95Ms', 'timeout'].map((k) => [`gate.${k}`, { gate: thrower({}, k) }, `gate.${k}`]),
+            ['gate 之未知子鍵', { gate: thrower({}, 'other') }, 'gate'],
+            ['procPorts.web', { procPorts: thrower({}, 'web') }, 'procPorts'],
+        ]
+        for (let [label, opt, name] of cases) {
+            let m = msgOf(opt)
+            //規則: 讀取拋錯視為無效, 以參數名定位, 不外洩原訊息
+            assert.ok(m.startsWith(`invalid opt.${name}: must be `), `${label}: ${m}`)
+            assert.ok(!m.includes('ZZMARKER'), m)
+        }
+    })
+
+    it('繼承之鍵不生效(只讀自有屬性)', function () {
+        let base = normOpt({})
+        let keys = ['mode', 'levels', 'ramp', 'dur', 'gap', 'batchPerHost', 'gate', 'label', 'fpPending', 'procPorts', 'failRate', 'appErrRate', 'p95Ms', 'nameP95Ms', 'timeout']
+        for (let k of keys) {
+            Object.defineProperty(Object.prototype, k, { value: 'ZZMARKER', configurable: true, writable: true }) // eslint-disable-line no-extend-native
+        }
+        let r
+        let rGate
+        try {
+            r = normOpt({})
+            rGate = normOpt({ gate: {} })
+        }
+        finally {
+            for (let k of keys) delete Object.prototype[k]
+        }
+        //規則: 只讀自有屬性(原型鏈上之值視為未給)
+        assert.deepStrictEqual(r, base)
+        assert.deepStrictEqual(rGate, base)
+    })
+
+    it('gate: 未知之子鍵照原樣併入, 鍵序同 GATE 後接其他鍵(meta.json 之格式)', function () {
+        //規則: 有效設定之結果檔格式不變: gate 寫入 meta.json 之鍵序為 GATE 之鍵序, 未知之子鍵接於後
+        assert.deepStrictEqual(Object.keys(normOpt({}).gate), Object.keys(GATE))
+        let r = normOpt({ gate: { other: 1, failRate: 0.1 } })
+        assert.deepStrictEqual(Object.keys(r.gate), [...Object.keys(GATE), 'other'])
+        assert.deepStrictEqual([r.gate.other, r.gate.failRate], [1, 0.1])
+    })
+
+    it('未給之鍵取預設而不發警告(opt.debug 亦然)', function () {
+        let logs = []
+        //規則: undefined、null 視為未給, 不是無效值, 不警告
+        normOpt({ debug: true, funLog: (m) => logs.push(m), gap: null })
+        normOpt({ debug: true, funLog: (m) => logs.push(m) })
+        assert.deepStrictEqual(logs, [])
+    })
+
+    it('gate、procPorts 之類別實例不收(須為一般物件)', function () {
+        class G {
+            constructor() {
+                this.failRate = 0.5
+            }
+        }
+        class P {
+            constructor() {
+                this.web = 8090
+            }
+        }
+        //規則: 物件判定採 isPlainObj, 類別實例不收
+        assert.equal(msgOf({ gate: new G() }), 'invalid opt.gate: must be a readable object')
+        assert.equal(msgOf({ procPorts: new P() }), 'invalid opt.procPorts: must be a readable object')
+        //規則: 無原型之物件仍為一般物件
+        assert.equal(normOpt({ gate: Object.assign(Object.create(null), { failRate: 0.5 }) }).gate.failRate, 0.5)
     })
 
 })

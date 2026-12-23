@@ -147,7 +147,7 @@ test()
     })
 ```
 
-> 僅支援 Windows：k6 為 Windows 版；依埠找監聽之行程經 wsemi 之 `execProcessPortPids`（`netstat -ano`，查無或失敗再以 `Get-NetTCPConnection` 確認，判定不依 netstat 之狀態欄），各行程之資源經 wsemi 之 `execProcessList` 取得（PowerShell 一次列舉全部行程）。
+> 僅支援 Windows：非 Windows 之平台呼叫 `WScanStress` 即以 `operating system is not windows` 拒絕（於任何下載、寫檔、取 session 之前；`import` 不拋錯）。k6 為 Windows 版；依埠找監聽之行程經 wsemi 之 `execProcessPortPids`（`netstat -ano`，查無或失敗再以 `Get-NetTCPConnection` 確認，判定不依 netstat 之狀態欄），各行程之資源經 wsemi 之 `execProcessList` 取得（PowerShell 一次列舉全部行程）。
 
 #### 設計
 本套件不含任何特定系統之請求、登入或編碼，由使用方以依賴注入提供：
@@ -188,7 +188,7 @@ test()
 | `getSessions` | 取得 session 之函數，傳入虛擬使用者數 `n`，回傳 `n` 個 session 物件之陣列；預設不使用 session |
 | `releaseSessions` | 釋放 session 之函數，傳入 session 陣列，回傳未能釋放者之陣列（存於 `fpPending`）；拋錯或回傳非陣列時視為全部未能釋放 |
 | `fpPending` | 未能釋放之 session 之存檔路徑（含 session 之值，宜置於不入版控之處），預設結果資料夾之 `sessions_pending.json`；指定之路徑無法寫入時改存結果資料夾內；非字串、空字串、純空白或含 NUL 者即拒絕 |
-| `mode` | `level`（預設，逐級）或 `smoke`（1 位虛擬使用者走 1 趟） |
+| `mode` | `level`（預設，逐級）或 `smoke`（1 位虛擬使用者走 1 趟）；其他值（含大小寫不同、前後空白、空字串）即拒絕，不施壓 |
 | `levels` | 逐級之同時在線人數（正整數，不得重複），預設 `[10, 25, 50, 75, 100, 150, 200]` |
 | `ramp`、`dur`、`gap` | 每級之爬升時間（預設 `30s`）、持續時間（預設 `3m`），皆為 k6 之時間格式，須帶單位（如 `30s`、`3m`、`1m30s`、`500ms`；k6 將裸數字視為毫秒，故不接受）；級間休息秒數（非負數，預設 `30`；`gap × 1000` 超過計時器上限 `2147483647` 者視為未給而取 `30`） |
 | `batchPerHost` | 同一步之請求對同一主機之並行連線數，預設 `6`（同瀏覽器） |
@@ -196,13 +196,14 @@ test()
 | `label` | 結果資料夾之標籤，不得含路徑分隔、檔名禁用字元或控制字元，尾端不得為點或空白，至多 100 字元，預設由模式與級距組成 |
 | `k6Path` | 指定之 k6 執行檔（`.cmd`、`.bat` 不收），給予則不經 `ensureBins` 取得（不下載、不校驗）；非字串即拒絕 |
 | `offline` | 不連網，只用快取與 `W_BIN_MIRROR` 鏡像內已備之 k6，預設 `false`（`true` 等同環境變數 `W_BIN_OFFLINE=1`）；非布林值即拒絕 |
-| `procPorts` | 記錄資源之行程鍵名對埠號，例如 `{ api: 8000 }`；依埠找監聽之行程（同一埠有多個行程監聽時取 PID 最小者），於每級施壓前、後各取樣一次（本機 OS 上 netstat 漏列新起之監聽，改以 `Get-NetTCPConnection` 確認，每埠每次約 1 秒）。無人監聽該埠者，`sys.json` 為 `null`、報告資源欄為 `-`；查詢本身失敗者，`sys.json` 為 `{ "error": "<原因>" }`，並印於日誌、列於報告該級明細（壓測照常完成） |
+| `procPorts` | 記錄資源之行程鍵名對埠號，例如 `{ api: 8000 }`；依埠找監聽之行程（同一埠有多個行程監聽時取 PID 最小者），於每級施壓前、後各取樣一次（本機 OS 上 netstat 漏列新起之監聽，改以 `Get-NetTCPConnection` 確認，每埠每次約 1 秒）。無人監聽該埠者，`sys.json` 為 `null`、報告資源欄為 `-`；查詢本身失敗者，`sys.json` 為 `{ "error": "<原因>" }`（如 `監聽查詢失敗(netstat none, powershell timeout)`，只含固定詞彙與離開碼），並印於日誌、列於報告該級明細（壓測照常完成） |
 | `labels` | 請求分組、計時與行程之顯示名稱 |
-| `meta` | 附加於 meta.json 之使用方資訊物件，或於取得 session 與情境後產生之函數（傳入 `{ sessions, scenario }`）；不得含 session 之值 |
+| `meta` | 附加於 meta.json 之使用方資訊物件，或於取得 session 與情境後產生之函數（傳入 `{ sessions, scenario }`；回傳值之判定同直接給值：非一般物件者不附加）；不得含 session 之值 |
 | `quiet` | 不將 k6 之輸出顯示於主控台（一律寫入 k6.log），預設 `false`；顯示時 session 之值遮蔽為 `<鍵>` |
 | `debug`、`funLog` | `debug: true` 時，可省略之鍵（`gap` 超過上限、`quiet`、`labels`、`meta`）非預期而改用預設即輸出警告（交 `funLog(msg, { fn, reason, key })`，未給則 `console.warn`），預設 `false` |
 
-- `opt` 須為一般物件（只讀其自有屬性，每鍵只讀一次）；`undefined`、`null` 之鍵視為未給。決定施壓內容、寫入目標與執行方式之鍵（`levels`、`ramp`、`dur`、`gap`、`batchPerHost`、`gate`、`label`、`fpPending`、`procPorts`、`k6Path`、`offline`、情境與 session 之函數）給了而無效即拒絕；`quiet`、`labels`、`meta` 非預期者視為未給。`levels`、`gap`、`batchPerHost`、`gate` 之門檻與 `procPorts` 之值收數字與十進位數字字串（轉為數字使用），不收布林、`'0x10'` 等寫法。
+- `opt` 須為一般物件（只讀其自有屬性，每鍵只讀一次）；`undefined`、`null` 之鍵視為未給。決定施壓內容、寫入目標與執行方式之鍵（`mode`、`levels`、`ramp`、`dur`、`gap`、`batchPerHost`、`gate` 及其子鍵、`label`、`fpPending`、`procPorts`、`k6Path`、`offline`、情境與 session 之函數）給了而無效或讀取拋錯即拒絕；`quiet`、`labels`、`meta` 非預期者視為未給。`levels`、`gap`、`batchPerHost`、`gate` 之門檻與 `procPorts` 之值收數字與十進位數字字串（轉為數字使用），不收布林、`'0x10'` 等寫法。`gate`、`procPorts`、情境內之物件欄位與 session 須為一般物件（類別實例、`Map` 等不收）。
+- 拒絕訊息與主控台輸出不帶傳入之值與使用者之路徑：`opt` 之鍵格式為 `invalid opt.<鍵>: must …`（陣列帶索引，如 `invalid opt.levels[1]: …`），情境為 `invalid <位置>: must …`（位置以索引與鍵名指出，如 `invalid phases[0].steps[0][1].url: must be a non-empty string`）。主控台上之報告副本，其首列之結果資料夾路徑改為提示（`report.txt` 與回傳之 `report` 不變）。
 
 - 安全閘：連線失敗比例超過 5%、內容檢核失敗比例超過 5%，或全部請求 95% 之回應時間超過 8 秒（恰等於上限不算超過；上限設為 `0` 即零容忍），即中止該級（20 秒後開始判斷）且不再加壓；該級無有效彙總（k6 未完整結束）亦視為觸發；單一請求逾 60 秒未回應視為失敗。各分組 95% 之回應時間超過 2 秒者於報告標示，不中止。
 - 回傳 `{ fdRun, report, levels, pending }`：`levels` 為各級之 `{ vus, code, gate }`，`pending` 為未能釋放之 session。
@@ -250,6 +251,26 @@ catch (err) {
 - 更新 k6（維護者）：`node toolg/genBinManifest.mjs`（查 k6 官方最新版 → 下載 Windows zip 與廠商公告之 checksums 檔 → 核對 sha256、大小 → 自算解出之 `k6.exe` 之校驗值 → 寫入 `bin/manifest.json`）；`--tag v2.3.0` 指定版本，`--dry` 乾跑（不寫檔，只印結果與相對現行清單之差異）。產生後跑測試，再推 GitHub 主幹即生效；包內基準清單於下次發布時更新。
 
 #### Breaking changes
+- **Stricter option checks and value-free messages** (versions later than 1.0.79):
+  - `mode` must be `'level'` or `'smoke'`; anything else (`'Smoke'`, `'smoke '`, `''`, `true`, …) is now rejected. Previously it silently ran the full level-by-level load test.
+  - Options that decide what load is applied, where results are written or how it runs are read strictly (absent → default; invalid or unreadable → rejected). Error messages are reformatted to `invalid opt.<key>: must …` and no longer echo the input values or user paths; anything that matched the old text must be updated. Console output likewise names the option instead of printing paths.
+  - `gate` and `procPorts`, scenario objects (`headers`, `body`, `check`, phases, …) and session objects returned by `getSessions` must be plain objects — class instances (including ones with `toJSON`) are rejected. `labels` and `meta` given as class instances are ignored.
+  - `gate` sub-keys set to `null` or `undefined` now mean "use the default" (previously rejected).
+  - Scenario errors are now English fixed text in the form `invalid <position>: must …` (e.g. `invalid phases[0].steps[0][1].url: must be a non-empty string`, `invalid bodies.k: must be a base64 string (standard alphabet with = padding)`); previously Chinese text in the form `<position>: …須…`. What is accepted has not changed. The log line for a `releaseSessions` that does not return an array changes to `invalid opt.releaseSessions: must return an array …` as well.
+  - `k6Path` pointing to a `.cmd` or `.bat` file is rejected with `invalid opt.k6Path: must be a k6 executable, not a .cmd or .bat file` (previously a Chinese message saying that k6 could not be run).
+  - `meta` given as a function: the returned value is judged like a directly given value, so a class instance, array or string is ignored (previously the own properties of any object were merged into `meta.json`).
+  - `capture`: every option is read strictly, before a browser is launched and before anything is written (absent, `undefined` or `null` → default; invalid or unreadable → rejected with `invalid opt.<key>: must …`). Newly rejected:
+    - `maskUrl`, `classify`, `prepare`, `decode`, `launchBrowser` that are not functions (previously ignored or failing later).
+    - `steps` that is not an array, a step that is not a plain object, `run` that is not a function, `name` that is neither a string nor a number, `waitMs` that is not a number of milliseconds from 0 to 2147483647 (previously falsy values meant the default step, and a wrong `run` or `waitMs` was skipped silently). The steps are copied when read, so changing the array while capturing has no effect. An empty array still means no steps.
+    - `origins` that is not an array, or whose elements are not written as an origin (`https://example.com:8080`: no path, no trailing slash, no upper case, no default port). Such elements never matched any request, and a plain string was matched by substring.
+    - `interceptXhrBody` and `headless` that are not booleans (previously anything but `false` meant `true`, including `'false'` and `0`).
+    - `viewport` whose `width` and `height` are not positive integers; `fpBase` and `executablePath` that are not path strings; `diff` that is not a plain object, or whose `keyOf` or `skip` is not a function (`diffCapture` likewise); `browserChannel` not supported by `w-playwright` (previously ignored silently, launching the managed browser instead).
+    - `url` that is not an absolute URL (`invalid opt.url: must be an absolute URL`; previously Node's `Invalid URL`).
+    - `headless`, `browserChannel` and `executablePath` are not read when `launchBrowser` is given.
+  - `capture`: errors raised by the browser (launching, preparing the page, handling a finished request, waiting, closing) are reported as `<action>失敗(<code>)` — e.g. `啟動瀏覽器失敗(E_BROWSER_MISSING): 未安裝受管瀏覽器, …`, or `(未知原因)` when there is no code — instead of the native message, which may contain local paths. `code` is preserved and the original error is in `cause`; code that inspects `err.message` must use `err.code` or `err.cause`. Errors thrown by your own functions are passed on unchanged.
+  - A failed lookup of a listening process (`procPorts`) is reported as `監聽查詢失敗(netstat <reason>, powershell <reason>)` in the log, in `sys.json` (`error`) and in the report, where the reason is a fixed word or an exit code (previously the native English message, which may contain system paths). `pidOfPort` keeps the original message in `cause`.
+  - On platforms other than Windows, `WScanStress` rejects with `operating system is not windows` before downloading or writing anything.
+  - Failures to create the result folders (and to list a result folder in `buildReport`) are reported as fixed text plus the error code (`code` is preserved), not as Node's native message, which contains the path.
 - `WScanStress` 之 `fdOut` 非字串、空字串、純空白或含 NUL 者，於讀 `opt`、取得 k6、取 session、建立資料夾之前拒絕 `invalid fdOut: …`（原 `''` 寫入目前工作目錄、非字串拋 Node `TypeError`）；要寫目前工作目錄須明給 `'.'`。
 - `opt.fpPending` 給了而非有效路徑（含 `''`、純空白、NUL）即拒絕 `invalid opt.fpPending: …`（原 `''` 取預設、純空白與 NUL 接受）；非字串之訊息同改（不帶值）。
 - `capture` 之 `fpOut` 同上之拒絕，先於啟動瀏覽器；擷取結果改原子寫入（寫入失敗保留舊檔、不留暫存檔；`fpOut` 為連結者改為拒絕，原經連結寫入）。
@@ -289,7 +310,7 @@ catch (err) {
 以瀏覽器依注入之步驟操作網頁，記錄網頁送往各服務之請求，作為組成情境之依據；網頁改版後重新擷取並與上次比對。登入狀態由 `prepare` 或步驟注入，請求本體由 `decode` 解讀，瀏覽器亦可由 `launchBrowser` 注入（注入者須經 `w-playwright` 之 `launchChromium` 啟動，例如 `launchBrowser: () => wpw.launchChromium({ headless: true })`，否則瀏覽器不含下述守門參數）。
 
 瀏覽器之啟動與安裝一律經自有套件 [w-playwright](https://github.com/yuda-lyu/w-playwright)：
-- 本套件不直接依賴 `playwright`／`playwright-core`；安裝本套件即經 `w-playwright` 帶入 `playwright-core` 精確版 1.64.1，不需另裝。
+- 本套件不直接依賴 `playwright`／`playwright-core`；安裝本套件即經 `w-playwright` 帶入其指定之 `playwright-core` 精確版，不需另裝。
 - 預設使用 Playwright 受管之 headless shell。未安裝時先執行 `await wpw.ensureChromium()`（`import wpw from 'w-playwright'`）；**不要用 `npx playwright install`**（依賴樹中他版被提升時會下載到不同版本之瀏覽器）。擷取不自動下載：缺檔時 `capture` reject 帶 `code: 'E_BROWSER_MISSING'` 之錯誤。
 - 離線：於可連網之電腦以同版 `w-playwright` 執行 `ensureChromium()`，把 Playwright 之瀏覽器資料夾（Windows 預設 `%LOCALAPPDATA%\ms-playwright`）複製到目標機，並設環境變數 `PLAYWRIGHT_BROWSERS_PATH` 指向該資料夾（須在載入本套件前設定）。
 - 內網或無法下載受管瀏覽器時，以 `browserChannel: 'chrome'`（或 `'msedge'`）使用本機已安裝之瀏覽器，**須自行安裝 Google Chrome／Microsoft Edge**（`wpw.findSystemChrome()` 或 `wpw.findSystemChrome({ channel: 'msedge' })` 以檔案存在判定位置，不啟動、不代表可啟動）。驗證狀態依 `w-playwright`（2026-11-13，Windows 11，無頭）：Chrome 157.0.8103.78 與 Edge 157.0.4341.46 已驗；有頭、beta／dev／canary 通道與其他版本未驗，不視為已證。本套件之測試不啟動真 Chrome、Edge 或完整 Chromium。
@@ -318,6 +339,9 @@ let r = await capture('./test/capture.json', {
 ```
 
 步驟執行失敗時印出訊息並繼續後續步驟，失敗之階段記於 `failedSteps`（亦存於擷取結果），可據以判斷擷取是否完整。
+
+- `opt` 各鍵一律嚴格讀取：未給（`undefined`、`null`）取預設，給了而無效或讀取拋錯即以 `invalid opt.<鍵>: must …` 拒絕（如 `invalid opt.steps[0].run: must be a function`；不帶傳入之值），先於啟動瀏覽器與寫檔。`origins` 之元素須為來源之標準寫法（`https://example.com:8080`，不帶路徑與尾斜線）；給了 `launchBrowser` 則不讀 `headless`、`browserChannel`、`executablePath`。
+- 瀏覽器之錯誤以 `<動作>失敗(<錯誤碼>)` 拒絕（如 `啟動瀏覽器失敗(E_LAUNCH)`；無錯誤碼者為 `未知原因`），不帶原文（可能含本機路徑）；錯誤碼在 `err.code`，原始錯誤在 `err.cause`（可能含本機路徑，記錄時自行斟酌）。使用方注入之函數自拋之錯誤原樣拋出。
 
 #### 報告與對照
 ```alias

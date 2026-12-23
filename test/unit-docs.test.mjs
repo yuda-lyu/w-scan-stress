@@ -29,8 +29,8 @@ let body = (t) => {
 
 describe('docs: opt 鍵與文件同步', function () {
 
-    //opt 經讀取函數取鍵: key('x')、rd('x', ...)、rd.read('x')、readKey(rd, 'x'); debug、funLog 由 getOptReader 讀取
-    let reKey = /\bopt\.([A-Za-z0-9_]+)|\b(?:key|rd|rd\.read|rd\.status)\('([A-Za-z0-9_]+)'|\breadKey\(rd, '([A-Za-z0-9_]+)'\)/g
+    //opt 經讀取函數取鍵: rd('x', ...)、rd.read('x')、rd.strict('x', ...)及其 Int、Num、Enum、Path; 已移除之鍵在 removed 宣告(巢狀讀取之 rg.* 為子鍵, 不列); debug、funLog 由 getOptReader 讀取
+    let reKey = /\bopt\.([A-Za-z0-9_]+)|\b(?:rd|rd\.read|rd\.strict(?:Int|Num|Enum|Path)?)\('([A-Za-z0-9_]+)'|\bremoved: \{ ([A-Za-z0-9_]+):/g
     let keys = [...new Set([...[...(codeOf(main) + codeOf(config)).matchAll(reKey)].map((m) => m[1] || m[2] || m[3]), 'debug', 'funLog'])].sort()
 
     it('主函數讀取之 opt 鍵: 皆有 README 說明與 jsdoc @param', function () {

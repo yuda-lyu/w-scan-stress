@@ -25,7 +25,7 @@ describe('WScanStress: 接線(假 k6)', function () {
     this.timeout(60000)
 
     let tap = null
-    let envOffline
+    let envBak = {}
     let fetchBak = null
 
     before(function () {
@@ -33,9 +33,11 @@ describe('WScanStress: 接線(假 k6)', function () {
         fs.mkdirSync(fd, { recursive: true })
         fs.writeFileSync(fakeExe, 'fake', 'utf8')
         tap = tapSpawn({ fakeExe })
-        //不連網之守門: 受測碼若未用 k6Path 而取得 k6, 只用快取(離線)且全域 fetch 一律拒絕
-        envOffline = process.env.W_BIN_OFFLINE
+        //不連網、不跑真 k6 之守門: 受測碼若未用 k6Path 而改取得 k6, 快取指向空夾、無鏡像、離線, 即以離線缺檔拒絕; 全域 fetch 一律拒絕
+        for (let k of ['W_BIN_OFFLINE', 'W_BIN_CACHE', 'W_BIN_MIRROR']) envBak[k] = process.env[k]
         process.env.W_BIN_OFFLINE = '1'
+        process.env.W_BIN_CACHE = path.join(fd, 'empty-cache')
+        delete process.env.W_BIN_MIRROR
         fetchBak = globalThis.fetch
         globalThis.fetch = (url) => {
             throw new Error(`network access is forbidden in tests: ${url}`)
@@ -45,8 +47,10 @@ describe('WScanStress: 接線(假 k6)', function () {
     after(function () {
         tap.restore()
         globalThis.fetch = fetchBak
-        if (envOffline === undefined) delete process.env.W_BIN_OFFLINE
-        else process.env.W_BIN_OFFLINE = envOffline
+        for (let k of Object.keys(envBak)) {
+            if (envBak[k] === undefined) delete process.env[k]
+            else process.env[k] = envBak[k]
+        }
         fs.rmSync(fd, { recursive: true, force: true })
         assert.ok(!fs.existsSync(fd))
     })
@@ -92,15 +96,15 @@ describe('WScanStress: 接線(假 k6)', function () {
 
     it('opt 為 null 視為未給; opt 非一般物件拒收', async function () {
         //規則: opt 本身為 null 視為未給
-        await assert.rejects(wss(path.join(fd, 'o3'), null), /須給情境/)
+        await assert.rejects(wss(path.join(fd, 'o3'), null), /invalid opt\.scenario: must be an object when opt\.buildScenario is not given/)
         class O {
             constructor() {
                 Object.assign(this, { scenario, mode: 'smoke', quiet: true, k6Path: fakeExe })
             }
         }
         //規則: opt 須為一般物件
-        await assert.rejects(wss(path.join(fd, 'o3'), new O()), /opt 須為一般物件/)
-        await assert.rejects(wss(path.join(fd, 'o3'), 'x'), /opt 須為一般物件/)
+        await assert.rejects(wss(path.join(fd, 'o3'), new O()), /^Error: invalid opt: must be a readable object$/)
+        await assert.rejects(wss(path.join(fd, 'o3'), 'x'), /^Error: invalid opt: must be a readable object$/)
         assert.ok(!fs.existsSync(path.join(fd, 'o3')))
     })
 
@@ -111,8 +115,8 @@ describe('WScanStress: 接線(假 k6)', function () {
             return [{}]
         }
         //規則: 決定執行檔與是否連網之選項, 給了而無效即拒絕(不改用預設)
-        await assert.rejects(wss(path.join(fd, 'o4'), { scenario, mode: 'smoke', quiet: true, k6Path: 0, getSessions }), /opt\.k6Path 須為字串/)
-        await assert.rejects(wss(path.join(fd, 'o4'), { scenario, mode: 'smoke', quiet: true, k6Path: fakeExe, offline: 'true', getSessions }), /opt\.offline 須為布林值/)
+        await assert.rejects(wss(path.join(fd, 'o4'), { scenario, mode: 'smoke', quiet: true, k6Path: 0, getSessions }), /^Error: invalid opt\.k6Path: must be a string$/)
+        await assert.rejects(wss(path.join(fd, 'o4'), { scenario, mode: 'smoke', quiet: true, k6Path: fakeExe, offline: 'true', getSessions }), /^Error: invalid opt\.offline: must be a boolean$/)
         assert.equal(called, false)
         assert.ok(!fs.existsSync(path.join(fd, 'o4')))
     })
@@ -120,7 +124,7 @@ describe('WScanStress: 接線(假 k6)', function () {
     it('getSessions 回傳 Map 等非物件元素: 拒收並移除空結果夾', async function () {
         let fdo = path.join(fd, 'o5')
         //規則: opt.getSessions 須回傳 session 物件之陣列(Map 之值序列化後遺失)
-        await assert.rejects(wss(fdo, { scenario, mode: 'smoke', k6Path: fakeExe, quiet: true, getSessions: async () => [new Map([['token', token]])] }), /須回傳 session 物件之陣列/)
+        await assert.rejects(wss(fdo, { scenario, mode: 'smoke', k6Path: fakeExe, quiet: true, getSessions: async () => [new Map([['token', token]])] }), /invalid opt\.getSessions: must return an array of plain objects/)
         assert.deepStrictEqual(fs.readdirSync(fdo), [])
     })
 
@@ -136,7 +140,7 @@ describe('WScanStress: 接線(假 k6)', function () {
                 got.push(ss)
                 return []
             }
-        }), /須回傳 session 物件之陣列/)
+        }), /invalid opt\.getSessions: must return an array of plain objects/)
         assert.deepStrictEqual(got, [[{ token }, { odd }]])
         assert.deepStrictEqual(fs.readdirSync(fdo), [])
         //規則: releaseSessions 拋錯不遮蓋原始錯誤, 未能釋放者存於結果資料夾
@@ -145,7 +149,7 @@ describe('WScanStress: 接線(假 k6)', function () {
             releaseSessions: async () => {
                 throw new Error('release-failed')
             }
-        }), /須回傳 session 物件之陣列/)
+        }), /invalid opt\.getSessions: must return an array of plain objects/)
         let dirs = fs.readdirSync(fdo)
         assert.equal(dirs.length, 1)
         assert.deepStrictEqual(fs.readdirSync(path.join(fdo, dirs[0])), ['sessions_pending.json'])
@@ -160,21 +164,21 @@ describe('WScanStress: 接線(假 k6)', function () {
                     n++
                     return []
                 }
-            }), /opt\.getSessions 須回傳/)
+            }), /invalid opt\.getSessions: must return/)
         }
         assert.equal(n, 0)
-        await assert.rejects(wss(path.join(fd, 'o5c'), base), /須回傳 session 物件之陣列/)
+        await assert.rejects(wss(path.join(fd, 'o5c'), base), /invalid opt\.getSessions: must return an array of plain objects/)
         assert.deepStrictEqual(fs.readdirSync(path.join(fd, 'o5c')), [])
     })
 
     it('清單檔內之值(經 toJSON 者)亦遮蔽: 遮蔽清單取自實際交給 k6 之值', async function () {
-        class S {
-            #t = token
+        //session 本身為一般物件, 其值只經 toJSON 交給 k6(Object.entries 只見到函數)
+        let s = {
             toJSON() {
-                return { token: this.#t }
-            }
+                return { token }
+            },
         }
-        let { r, out, err } = await captureConsole(() => wss(path.join(fd, 'o9'), { scenario, mode: 'smoke', k6Path: fakeExe, getSessions: async () => [new S()] }))
+        let { r, out, err } = await captureConsole(() => wss(path.join(fd, 'o9'), { scenario, mode: 'smoke', k6Path: fakeExe, getSessions: async () => [s] }))
         let log = fs.readFileSync(path.join(r.fdRun, 'smoke', 'k6.log'), 'utf8')
         //規則: k6 讀到之 session 值於主控台與 k6.log 皆遮蔽
         assert.ok(!(out + err).includes(token) && !log.includes(token), out)
@@ -251,7 +255,7 @@ describe('WScanStress: 接線(假 k6)', function () {
 
     it('已移除之 fdTools 給 null 視為未給', async function () {
         //規則: 值為 undefined、null 之鍵視為未給
-        await assert.rejects(wss(path.join(fd, 'o13'), { fdTools: null }), /須給情境/)
+        await assert.rejects(wss(path.join(fd, 'o13'), { fdTools: null }), /invalid opt\.scenario: must be an object when opt\.buildScenario is not given/)
     })
 
     it('getSessions 以 opt 為 this 呼叫(行為不變); labels 非物件者視為未給', async function () {
@@ -541,6 +545,8 @@ describe('WScanStress: 接線(假 k6)', function () {
         //規則: 收尾之任一項失敗只記錄, 不遮蓋 try 區塊之原始錯誤(R04③)
         assert.ok(err, 'should reject')
         assert.equal(err.code, 'EEXIST', err.message)
+        //規則: Node 原生錯誤之訊息(含路徑)改以固定詞彙加錯誤碼呈現(dspec V20)
+        assert.equal(err.message, '無法寫入 第 1 級之輸出資料夾: EEXIST')
         assert.equal(released, 1)
     })
 
@@ -657,11 +663,11 @@ describe('WScanStress: 接線(假 k6)', function () {
             let dir = target === 'sys.json' ? path.join(runOf(fdo), 'smoke', target) : path.join(runOf(fdo), target)
             assert.ok(fs.statSync(dir).isDirectory(), '不得刪除或取代該資料夾')
             //規則: 清單檔之位置為資料夾者, 刪除失敗只記日誌(含原因, 不阻斷釋放)
-            if (target === '.manifest.json') assert.ok(res.logs.some((m) => m.includes('無法刪除清單檔') && m.endsWith('請手動刪除: invalid fp: must be a file or not exist')), res.logs.join('\n'))
+            if (target === '.manifest.json') assert.ok(res.logs.some((m) => m.includes('無法刪除清單檔 .manifest.json') && m.endsWith('請手動刪除: invalid fp: must be a file or not exist')), res.logs.join('\n'))
         })
     }
 
-    it('清單檔寫入失敗而其暫存檔亦清不掉: 日誌列出該暫存檔之路徑(內容含 session 之值), reject 與釋放不變', async function () {
+    it('清單檔寫入失敗而其暫存檔亦清不掉: 日誌列出該暫存檔之檔名(內容含 session 之值), reject 與釋放不變', async function () {
         let fdo = path.join(fd, 'o-wf-leftover')
         let isTmp = (fp) => /^\.manifest\.json\..+\.tmp$/.test(path.basename(String(fp)))
         let origW = fs.writeFileSync
@@ -683,13 +689,35 @@ describe('WScanStress: 接線(假 k6)', function () {
             fs.writeFileSync = origW
             fs.unlinkSync = origU
         }
+        //無錯誤碼之刪除失敗: 原因用固定詞「刪除失敗」
+        let fdo2 = path.join(fd, 'o-wf-leftover-nocode')
+        fs.writeFileSync = function (fp, data, o) {
+            let out = origW.call(fs, fp, data, (o && typeof o === 'object') ? { ...o } : o)
+            if (isTmp(fp)) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })
+            return out
+        }
+        fs.unlinkSync = function (fp) {
+            if (isTmp(fp)) throw new Error('boom')
+            return origU.call(fs, fp)
+        }
+        let res2 = null
+        try {
+            res2 = await runIt(fdo2)
+        }
+        finally {
+            fs.writeFileSync = origW
+            fs.unlinkSync = origU
+        }
+        let left2 = listAll(fdo2).filter(isTmp)
+        assert.equal(left2.length, 1, '夾具前提: 暫存檔確實殘留')
+        assert.ok(res2.logs.includes(`無法刪除清單檔之暫存檔 ${path.basename(left2[0])}(結果資料夾內, 含 session 之值), 請手動刪除: 刪除失敗`), res2.logs.join('\n'))
         assert.equal(res.err && res.err.message, '無法寫入 .manifest.json: ENOSPC')
         assert.equal(res.released, 1)
         let left = listAll(fdo).filter(isTmp)
         assert.equal(left.length, 1, '夾具前提: 暫存檔確實殘留')
         assert.ok(fs.readFileSync(left[0], 'utf8').includes(token), '夾具前提: 殘留者含 session 之值')
-        //規則: 殘留之暫存檔含 session 之值, 須告知使用者其路徑
-        assert.ok(res.logs.includes(`無法刪除清單檔之暫存檔 ${left[0]}(含 session 之值), 請手動刪除: EIO`), res.logs.join('\n'))
+        //規則: 殘留之暫存檔含 session 之值, 須告知使用者其檔名與所在(結果資料夾內; V20 不帶路徑)
+        assert.ok(res.logs.includes(`無法刪除清單檔之暫存檔 ${path.basename(left[0])}(結果資料夾內, 含 session 之值), 請手動刪除: EIO`), res.logs.join('\n'))
         assert.ok(!res.logs.join('\n').includes(token))
     })
 
@@ -732,8 +760,8 @@ describe('WScanStress: 接線(假 k6)', function () {
             assert.ok(fs.existsSync(path.join(res.r.fdRun, 'report.txt')))
             let line = res.logs.find((m) => m.startsWith('無法刪除清單檔 '))
             assert.ok(line, res.logs.join('\n'))
-            //規則: 日誌指出該清單檔之路徑(使用者據以手動刪除), 並註明含 session 之值
-            assert.equal(line, `無法刪除清單檔 ${path.join(res.r.fdRun, '.manifest.json')}(含 session 之值), 請手動刪除: ${reason}`)
+            //規則: 日誌指出清單檔之檔名與所在(結果資料夾內, 完整路徑為回傳值之 fdRun; V20 不帶路徑), 並註明含 session 之值
+            assert.equal(line, `無法刪除清單檔 .manifest.json(結果資料夾內, 含 session 之值), 請手動刪除: ${reason}`)
             assert.ok(fs.existsSync(path.join(res.r.fdRun, '.manifest.json')), '刪除失敗時檔案仍在(日誌已提示)')
         })
     }
@@ -824,8 +852,491 @@ describe('WScanStress: 接線(假 k6)', function () {
                 called = true
                 return [{}]
             },
-        }), (e) => e.message === `指定之 k6 不存在:${path.resolve(miss)}`)
+        }), (e) => e.message === 'invalid opt.k6Path: must be an existing file')
         assert.equal(called, false)
+    })
+
+})
+
+
+describe('WScanStress: 嚴格讀取、平台與去值(假 k6)', function () {
+    this.timeout(60000)
+
+    let fdS = path.resolve('./test/_tmp/WScanStressStrict')
+    let fakeS = path.join(fdS, 'ZZMARKER-dir', 'k6.exe')
+    let tap = null
+    let envBak = {}
+    let fetchBak = null
+    let nFetch = 0
+    let seq = 0
+
+    before(function () {
+        fs.rmSync(fdS, { recursive: true, force: true })
+        fs.mkdirSync(path.dirname(fakeS), { recursive: true })
+        fs.mkdirSync(path.join(fdS, 'empty-cache'), { recursive: true })
+        fs.writeFileSync(fakeS, 'fake', 'utf8')
+        tap = tapSpawn({ fakeExe: fakeS })
+        for (let k of ['W_BIN_OFFLINE', 'W_BIN_CACHE']) envBak[k] = process.env[k]
+        process.env.W_BIN_OFFLINE = '1'
+        process.env.W_BIN_CACHE = path.join(fdS, 'empty-cache') //取用 k6 之路徑一旦被走到即以離線錯誤拒絕, 不會真下載
+        fetchBak = globalThis.fetch
+        globalThis.fetch = () => {
+            nFetch++
+            throw new Error('network access is forbidden in tests')
+        }
+    })
+
+    after(function () {
+        tap.restore()
+        globalThis.fetch = fetchBak
+        for (let k of ['W_BIN_OFFLINE', 'W_BIN_CACHE']) {
+            if (envBak[k] === undefined) delete process.env[k]
+            else process.env[k] = envBak[k]
+        }
+        fs.rmSync(fdS, { recursive: true, force: true })
+        assert.ok(!fs.existsSync(fdS))
+    })
+
+    //以有效之 base 併上 over(保留存取器)呼叫入口; 斷言以 msg 拒絕、主控台無輸出、且無任何副作用
+    let rejects = async (over, msg, label, k6Path = fakeS) => {
+        let fdo = path.join(fdS, `o${++seq}`)
+        let sessions = 0
+        let opt = {
+            scenario,
+            mode: 'level',
+            levels: [1],
+            gap: 0,
+            k6Path,
+            getSessions: async () => {
+                sessions++
+                return [{}]
+            },
+        }
+        Object.defineProperties(opt, Object.getOwnPropertyDescriptors(over))
+        tap.calls.length = 0
+        nFetch = 0
+        let err = null
+        let { out, err: errOut } = await captureConsole(async () => {
+            err = await wss(fdo, opt).then(() => null, (e) => e)
+        })
+        assert.ok(err, label)
+        if (msg instanceof RegExp) assert.match(err.message, msg, label)
+        else assert.equal(err.message, msg, label)
+        //規則: 訊息與主控台不帶輸入值(dspec V20)
+        assert.ok(!`${err.message}${out}${errOut}`.includes('ZZMARKER'), `${label}: ${err.message} ${out}`)
+        //規則: 設定有誤於下載 k6、啟動任何程式、取 session、建立結果資料夾之前拒絕
+        assert.deepStrictEqual([tap.calls.length, nFetch, sessions, fs.existsSync(fdo)], [0, 0, 0, false], label)
+    }
+
+    it('mode 非 level、smoke(大小寫、空白、空字串、布林、數值)即拒, 不施壓', async function () {
+        for (let v of ['Smoke', 'smoke ', '', true, 1, 'ZZMARKER']) {
+            //規則: mode 給了而不是 'level'、'smoke' 即拒(rulebook R03), 不得改為逐級施壓
+            await rejects({ mode: v }, 'invalid opt.mode: must be one of \'level\', \'smoke\'', JSON.stringify(v))
+        }
+    })
+
+    it('情境之欄位無效: 以位置與鍵名定位拒絕, 先於取得 k6、起子行程、取 session 與建夾', async function () {
+        let q = { name: 'q', url: 'http://127.0.0.1:1/' }
+        let cases = [
+            [{ phases: 'ZZMARKER' }, 'invalid phases: must be a non-empty array'],
+            [{ bodies: { b: 'ZZMARKER!' }, phases: [{ kind: 'sleep', sec: 1 }] }, 'invalid bodies.b: must be a base64 string (standard alphabet with = padding)'],
+            [{ phases: [{ kind: 'ZZMARKER' }] }, 'invalid phases[0].kind: must be one of \'requests\', \'stay\', \'sleep\''],
+            [{ phases: [{ kind: 'requests', steps: [[q, { ...q, method: 'ZZMARKER ' }]] }] }, 'invalid phases[0].steps[0][1].method: must be a string of letters, digits, underscores or hyphens starting with a letter'],
+            [{ phases: [{ kind: 'stay', sec: 2, ticks: [{ every: 1, reqs: [{ ...q, body: { ref: 'ZZMARKER' } }] }] }] }, 'invalid phases[0].ticks[0].reqs[0].body.ref: must be a key of bodies'],
+        ]
+        for (let [scenario, msg] of cases) {
+            //規則: 固定情境之格式有誤於取得 k6、取 session 之前即拋錯, 訊息為 invalid <位置>: must …、不帶傳入之值(README〈情境〉)
+            await rejects({ scenario }, msg, msg)
+        }
+    })
+
+    it('入口之嚴格鍵為 null、undefined 或僅由原型繼承者: 視為未給(不讀繼承之值)', async function () {
+        let base = { scenario, mode: 'smoke', k6Path: fakeS, quiet: true }
+        //以原型污染暫時放入繼承值; 結束即移除
+        let inherited = async (keys, opt) => {
+            for (let k of keys) Object.defineProperty(Object.prototype, k, { value: 'ZZMARKER', configurable: true, writable: true }) // eslint-disable-line no-extend-native
+            try {
+                let r = null
+                let err = null
+                await captureConsole(async () => {
+                    await wss(path.join(fdS, `o${++seq}`), opt).then((v) => {
+                        r = v
+                    }, (e) => {
+                        err = e
+                    })
+                })
+                return { r, err }
+            }
+            finally {
+                for (let k of keys) delete Object.prototype[k]
+            }
+        }
+        let noScenario = 'invalid opt.scenario: must be an object when opt.buildScenario is not given'
+
+        //規則: 只讀自有屬性, undefined、null 視為未給(rulebook R03)
+        let a = await inherited(['buildScenario', 'getSessions', 'releaseSessions', 'offline'], { ...base })
+        assert.equal(a.err, null, String(a.err))
+        assert.ok(a.r.fdRun)
+        let b = await inherited([], { ...base, buildScenario: null, getSessions: undefined, releaseSessions: null, offline: null })
+        assert.equal(b.err, null, String(b.err))
+        let c = await inherited(['scenario'], { mode: 'smoke', k6Path: fakeS })
+        assert.equal(c.err && c.err.message, noScenario)
+        let d = await inherited([], { mode: 'smoke', k6Path: fakeS, scenario: null })
+        assert.equal(d.err && d.err.message, noScenario)
+        //k6Path 未給即走快取取用: 快取為空且離線, 故以離線缺檔拒絕, 而非 invalid opt.k6Path
+        let mirror = process.env.W_BIN_MIRROR
+        delete process.env.W_BIN_MIRROR
+        try {
+            for (let [keys, over] of [[['k6Path'], {}], [[], { k6Path: null }], [[], { k6Path: undefined }]]) {
+                let e = await inherited(keys, { scenario, mode: 'smoke', ...over })
+                assert.equal(e.err && e.err.code, 'E_OFFLINE_MISSING', String(e.err))
+            }
+        }
+        finally {
+            if (mirror !== undefined) process.env.W_BIN_MIRROR = mirror
+        }
+        assert.equal(nFetch, 0)
+    })
+
+    it('各嚴格鍵給了而無效或讀取拋錯: 啟動任何程式、取 session、建夾之前拒絕, 不帶值', async function () {
+        let bad = [
+            ['levels', ['ZZMARKER'], 'invalid opt.levels[0]: must be a positive integer'],
+            ['ramp', 'ZZMARKER', /^invalid opt\.ramp: must be a k6 duration string/],
+            ['dur', 'ZZMARKER', /^invalid opt\.dur: must be a k6 duration string/],
+            ['gap', 'ZZMARKER', 'invalid opt.gap: must be a non-negative number'],
+            ['batchPerHost', 'ZZMARKER', 'invalid opt.batchPerHost: must be a positive integer'],
+            ['gate', 'ZZMARKER', 'invalid opt.gate: must be a readable object'],
+            ['label', 'ZZMARKER/x', /^invalid opt\.label: must be a single folder name/],
+            ['fpPending', 'ZZMARKER\u0000', /^invalid opt\.fpPending: must not contain a NUL character$/],
+            ['procPorts', 'ZZMARKER', 'invalid opt.procPorts: must be a readable object'],
+            ['k6Path', ['ZZMARKER'], 'invalid opt.k6Path: must be a string'],
+            ['offline', 'ZZMARKER', 'invalid opt.offline: must be a boolean'],
+            ['buildScenario', 'ZZMARKER', 'invalid opt.buildScenario: must be a function'],
+            ['getSessions', 'ZZMARKER', 'invalid opt.getSessions: must be a function'],
+            ['releaseSessions', 'ZZMARKER', 'invalid opt.releaseSessions: must be a function'],
+            ['scenario', 'ZZMARKER', 'invalid scenario: must be an object'],
+        ]
+        for (let [key, v, msg] of bad) await rejects({ [key]: v }, msg, key)
+        for (let [key] of bad) {
+            let o = {}
+            Object.defineProperty(o, key, {
+                enumerable: true,
+                get() {
+                    throw new Error('ZZMARKER')
+                },
+            })
+            //規則: 讀取拋錯即拒, 以參數名定位
+            await rejects(o, new RegExp(`^invalid opt\\.${key}: must be `), `getter ${key}`)
+        }
+    })
+
+    it('指定之 k6Path 不存在: 固定訊息(不帶路徑), 不取 session、不建夾', async function () {
+        await rejects({}, 'invalid opt.k6Path: must be an existing file', 'k6Path', path.join(fdS, 'ZZMARKER-none', 'k6.exe'))
+    })
+
+    it('成功施壓時主控台不帶使用者之路徑與名稱(fdOut、k6Path、fpPending、label); report.txt 與回傳值不變', async function () {
+        let fdo = path.join(fdS, 'ZZMARKER-out')
+        let fpPending = path.join(fdS, 'ZZMARKER-pending.json')
+        let r
+        let { out, err } = await captureConsole(async () => {
+            r = await wss(fdo, {
+                scenario,
+                mode: 'smoke',
+                k6Path: fakeS,
+                label: 'ZZMARKER-label',
+                fpPending,
+                getSessions: async () => [{ n: 'v' }],
+                releaseSessions: async (ss) => ss,
+            })
+        })
+        //假 k6 把收到之 OUT 路徑印到 stdout(真 k6 之彙總路徑非本套件之訊息), 排除該列
+        let mine = (out + err).split('\n').filter((s) => !s.startsWith('OUT=')).join('\n')
+        //規則: 主控台不帶使用者路徑, 以參數名定位(dspec V20)
+        assert.ok(!mine.includes('ZZMARKER'), mine)
+        assert.ok(mine.includes('已存於 opt.fpPending 指定之檔'), mine)
+        assert.ok(mine.includes('資料夾: (路徑見回傳值之 fdRun)'), mine)
+        //規則: report.txt 與回傳之 report 仍記結果資料夾(結果檔內容不變)
+        assert.ok(r.report.split('\n')[0] === `資料夾: ${r.fdRun}`, r.report.split('\n')[0])
+        assert.equal(fs.readFileSync(path.join(r.fdRun, 'report.txt'), 'utf8'), r.report)
+        assert.ok(fs.existsSync(fpPending))
+    })
+
+    it('opt.fpPending 無法寫入: 訊息以參數名定位, 不帶路徑, 改存結果資料夾', async function () {
+        let fpPending = path.join(fdS, 'ZZMARKER-isdir')
+        fs.mkdirSync(fpPending, { recursive: true })
+        let { out } = await captureConsole(() => wss(path.join(fdS, 'ZZMARKER-out2'), {
+            scenario,
+            mode: 'smoke',
+            quiet: true,
+            k6Path: fakeS,
+            fpPending,
+            getSessions: async () => [{ n: 'v' }],
+            releaseSessions: async (ss) => ss,
+        }))
+        let mine = out.split('\n').filter((s) => !s.startsWith('OUT=')).join('\n')
+        //規則: 存檔失敗之訊息不帶路徑, 改存結果資料夾內
+        assert.ok(mine.includes('未能釋放之 session 無法存於 opt.fpPending 指定之檔: '), mine)
+        assert.ok(mine.includes('已存於結果資料夾之 sessions_pending.json'), mine)
+        assert.ok(!mine.includes('ZZMARKER'), mine)
+    })
+
+    it('labels、meta 之類別實例視為未給(物件判定採 isPlainObj)', async function () {
+        class L {
+            constructor() {
+                this.web = 'ZZ'
+            }
+        }
+        let r = await wss(path.join(fdS, 'ocls'), { scenario, mode: 'smoke', quiet: true, k6Path: fakeS, labels: new L(), meta: new L() })
+        let meta = JSON.parse(fs.readFileSync(path.join(r.fdRun, 'meta.json'), 'utf8'))
+        //規則: labels、meta 非一般物件者視為未給
+        assert.deepStrictEqual(meta.labels, {})
+        assert.ok(!('web' in meta), JSON.stringify(meta))
+    })
+
+    it('meta 為函數: 回傳值之判定同直接給值(一般物件併入 meta.json, 其餘視為未給)', async function () {
+        class M {
+            constructor() {
+                this.web = 'ZZ'
+            }
+        }
+        let base = null
+        for (let [label, v] of [['none', undefined], ['null', null], ['inst', new M()], ['map', new Map([['web', 1]])], ['arr', ['web']], ['str', 'web'], ['num', 5], ['fun', Object.assign(() => 1, { web: 1 })]]) {
+            let r = await wss(path.join(fdS, `ometa-${label}`), { scenario, mode: 'smoke', quiet: true, k6Path: fakeS, meta: async () => v })
+            let keys = Object.keys(JSON.parse(fs.readFileSync(path.join(r.fdRun, 'meta.json'), 'utf8')))
+            if (!base) base = keys
+            //規則: meta 函數之回傳值非一般物件者視為未給, 不另生欄位
+            assert.deepStrictEqual(keys, base, label)
+            assert.ok(!keys.includes('web') && !keys.includes('0'), `${label}: ${keys}`)
+        }
+        for (let [label, v] of [['obj', { web: 'v' }], ['bare', Object.assign(Object.create(null), { web: 'v' })]]) {
+            let r = await wss(path.join(fdS, `ometa-${label}`), { scenario, mode: 'smoke', quiet: true, k6Path: fakeS, meta: () => v })
+            //規則: 一般物件併入 meta.json
+            assert.equal(JSON.parse(fs.readFileSync(path.join(r.fdRun, 'meta.json'), 'utf8')).web, 'v', label)
+        }
+    })
+
+    it('k6Path 為批次檔: 以參數名定位拒絕, 不取 session、不建夾', async function () {
+        for (let ext of ['.cmd', '.BAT']) {
+            let fp = path.join(fdS, `ZZMARKER-k6${ext}`)
+            fs.writeFileSync(fp, '@echo k6 v9.9.9\r\n', 'utf8')
+            await rejects({}, 'invalid opt.k6Path: must be a k6 executable, not a .cmd or .bat file', ext, fp)
+        }
+    })
+
+    it('getSessions 回傳之類別實例: 拒收, 已取得者仍交給 releaseSessions', async function () {
+        class S {
+            constructor() {
+                this.token = 't'
+            }
+        }
+        let got = []
+        let s = new S()
+        //規則: session 須為一般物件; 已取得之 session 物件仍須釋放
+        await assert.rejects(wss(path.join(fdS, 'ocls2'), {
+            scenario,
+            mode: 'smoke',
+            quiet: true,
+            k6Path: fakeS,
+            getSessions: async () => [s],
+            releaseSessions: async (ss) => {
+                got.push(...ss)
+                return []
+            },
+        }), /^Error: invalid opt\.getSessions: must return an array of plain objects$/)
+        assert.deepStrictEqual(got, [s])
+    })
+
+    it('非 Windows: 於任何下載、寫檔、取 session 之前以固定訊息拒絕; import 不拋錯', async function () {
+        let desc = Object.getOwnPropertyDescriptor(process, 'platform')
+        let fdo = path.join(fdS, 'o-linux')
+        let sessions = 0
+        let getSessions = async () => {
+            sessions++
+            return [{}]
+        }
+        let mod = null
+        let errs = []
+        tap.calls.length = 0
+        nFetch = 0
+        Object.defineProperty(process, 'platform', { ...desc, value: 'linux' })
+        try {
+            //規則: import 本身不得拋錯
+            mod = await import('../src/WScanStress.mjs?platform=linux')
+            for (let [o, k6Path] of [[fdo, fakeS], [fdo, ''], [null, fakeS]]) {
+                errs.push(await mod.default(o, { scenario, mode: 'smoke', k6Path, getSessions }).then(() => null, (e) => e))
+            }
+            errs.push(await mod.default(fdo, null).then(() => null, (e) => e))
+        }
+        finally {
+            Object.defineProperty(process, 'platform', desc)
+        }
+        //規則: 非 Windows 以 'operating system is not windows' 拒絕, 先於檢核引數與任何副作用
+        assert.deepStrictEqual(errs.map((e) => e && e.message), ['operating system is not windows', 'operating system is not windows', 'operating system is not windows', 'operating system is not windows'])
+        assert.deepStrictEqual([tap.calls.length, nFetch, sessions, fs.existsSync(fdo)], [0, 0, 0, false])
+        assert.equal(process.platform, 'win32')
+    })
+
+    //以假 k6 實跑, 回傳結果、錯誤與主控台各列
+    let runLines = async (name, over = {}) => {
+        let r = null
+        let err = null
+        let { out, err: errOut } = await captureConsole(async () => {
+            try {
+                r = await wss(path.join(fdS, name), { scenario, mode: 'smoke', quiet: true, k6Path: fakeS, ...over })
+            }
+            catch (e) {
+                err = e
+            }
+        })
+        return { r, err, lines: (out + errOut).split('\n') }
+    }
+
+    it('主控台之進度各列(smoke、逐級): 模式、結果資料夾、級間休息、完成', async function () {
+        let a = await runLines('olog-smoke')
+        assert.ok(!a.err, a.err && a.err.message)
+        let ts = path.basename(a.r.fdRun).slice(0, 15)
+        //規則: 進度訊息不帶使用者路徑與值, 以固定詞彙呈現模式、結果位置(dspec V20)
+        for (let s of ['  煙霧測試(1 位虛擬使用者走 1 趟)', `  結果資料夾: fdOut 下以 ${ts} 起首者(完整路徑為回傳值之 fdRun)`, ' 完成! 報告: 結果資料夾之 report.txt(路徑見回傳值之 fdRun)']) {
+            assert.ok(a.lines.includes(s), `${s} <- ${a.lines.join('|')}`)
+        }
+        let b = await runLines('olog-level', { mode: 'level', levels: [1, 2], gap: 0 })
+        assert.ok(!b.err, b.err && b.err.message)
+        assert.ok(b.lines.includes('  逐級施壓, 共 2 級(各級人數、爬升與持續時間見 meta.json)'), b.lines.join('|'))
+        assert.equal(b.lines.filter((s) => s === '級間休息(opt.gap), 待各服務回穩').length, 1, b.lines.join('|'))
+        //規則: 各級之標題只指出級次與總級數, 人數(opt.levels 之值)不回顯, 指向 meta.json(dspec V20)
+        assert.deepStrictEqual(b.lines.filter((s) => s.startsWith('===== ')), [
+            '===== 第 1 級(共 2 級, 人數見 meta.json 之 levels) =====',
+            '===== 第 2 級(共 2 級, 人數見 meta.json 之 levels) =====',
+        ])
+    })
+
+    it('未能釋放之 session 之存檔訊息: 固定位置名、個數與失敗原因', async function () {
+        let dir = path.join(fdS, 'oerr-isdir')
+        fs.mkdirSync(dir, { recursive: true })
+        let a = await runLines('oerr-dir', { fpPending: dir, getSessions: async () => [{ n: 'v' }], releaseSessions: async (ss) => ss })
+        assert.ok(!a.err, a.err && a.err.message)
+        //規則: 存檔失敗之訊息帶固定位置名與原因; 成功者帶個數(dspec V20: 不帶路徑)
+        assert.ok(a.lines.includes('未能釋放之 session 無法存於 opt.fpPending 指定之檔: invalid fp: must be a file or not exist'), a.lines.join('|'))
+        assert.ok(a.lines.includes('未能釋放 1 個, 已存於結果資料夾之 sessions_pending.json, 請另行處理後刪除'), a.lines.join('|'))
+        //序列化拋錯(訊息非空)
+        let b = await runLines('oerr-ser', {
+            getSessions: async () => [{ n: 'v' }],
+            releaseSessions: async () => Object.assign([{ a: 1 }], {
+                toJSON() {
+                    throw new Error('boom-serialize')
+                },
+            }),
+        })
+        assert.ok(b.lines.includes('未能釋放之 session 無法存於結果資料夾之 sessions_pending.json: boom-serialize'), b.lines.join('|'))
+        //未給 fpPending: 只寫結果資料夾, 不得出現失敗訊息
+        let c = await runLines('oerr-nofp', { getSessions: async () => [{ n: 'v' }], releaseSessions: async (ss) => ss })
+        assert.equal(c.lines.filter((s) => s.includes('已存於結果資料夾之 sessions_pending.json')).length, 1, c.lines.join('|'))
+        assert.ok(!c.lines.some((s) => s.includes('無法存於')), c.lines.join('|'))
+    })
+
+    it('k6.log 遮蔽失敗: 記訊息指出第幾級與原因, 流程續行', async function () {
+        let orig = fs.readFileSync
+        let n = 0
+        fs.readFileSync = function (fp, ...args) {
+            if (path.basename(String(fp)) === 'k6.log' && n++ === 0) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+            return orig.call(fs, fp, ...args)
+        }
+        let a = null
+        try {
+            a = await runLines('omask')
+        }
+        finally {
+            fs.readFileSync = orig
+        }
+        assert.ok(n > 0, '夾具前提: k6.log 之讀取有走到替身')
+        assert.ok(!a.err, a.err && a.err.message)
+        //規則: 遮蔽失敗只記訊息(指出級次與原因, 不帶路徑), 不阻斷流程
+        assert.ok(a.lines.includes('第 1 級之 k6.log 遮蔽失敗, 其內容可能含 session 之值: 無法讀取 k6.log: EACCES'), a.lines.join('|'))
+    })
+
+    it('情境鍵讀取拋錯: 以固定訊息拒絕', async function () {
+        let o = { mode: 'smoke', k6Path: fakeS }
+        Object.defineProperty(o, 'scenario', {
+            enumerable: true,
+            get() {
+                throw new Error('ZZMARKER')
+            },
+        })
+        //規則: 函數與情境鍵讀取拋錯即拒, 訊息以鍵名定位、不帶傳入之值
+        await assert.rejects(wss(path.join(fdS, 'oscn'), o), { message: 'invalid opt.scenario: must be a readable object' })
+    })
+
+    it('可省略鍵之非預期值: debug 時經 funLog 提示(標示出處與鍵); meta 為一般物件者併入 meta.json', async function () {
+        let warns = []
+        await captureConsole(async () => {
+            await wss(path.join(fdS, 'owarn'), {
+                scenario,
+                mode: 'smoke',
+                k6Path: fakeS,
+                debug: true,
+                funLog: (msg, info) => warns.push([msg, info]),
+                quiet: 'x',
+                labels: 'abc',
+                meta: 'xyz',
+            })
+        })
+        let tag = 'w-scan-stress WScanStress'
+        //規則: 非預期之 quiet、labels、meta 取預設, opt.debug 時以 opt.funLog 提示(tag、鍵、應為種類與預設值, 不帶傳入之值)
+        assert.deepStrictEqual(warns.map(([msg, info]) => [msg, info.fn, info.reason, info.key]), [
+            [`[${tag}] invalid opt.quiet: must be a boolean, using default false`, tag, 'invalid', 'quiet'],
+            [`[${tag}] invalid opt.labels: must be an object, using default {}`, tag, 'invalid', 'labels'],
+            [`[${tag}] invalid opt.meta: must be an object or a function, using default {}`, tag, 'invalid', 'meta'],
+        ])
+        let r = await wss(path.join(fdS, 'ometa'), { scenario, mode: 'smoke', quiet: true, k6Path: fakeS, meta: { extraKey: 'v1' } })
+        //規則: meta 為一般物件者併入 meta.json
+        assert.equal(JSON.parse(fs.readFileSync(path.join(r.fdRun, 'meta.json'), 'utf8')).extraKey, 'v1')
+    })
+
+    it('未給 k6Path 時依清單取得 k6: offline 為真不連網、假(含未給)才下載', async function () {
+        let bak = {}
+        for (let k of ['W_BIN_OFFLINE', 'W_BIN_MIRROR']) {
+            bak[k] = process.env[k]
+            delete process.env[k]
+        }
+        try {
+            nFetch = 0
+            //規則: offline 為真者只用快取與鏡像, 缺檔即 E_OFFLINE_MISSING
+            await assert.rejects(wss(path.join(fdS, 'ooff1'), { scenario, mode: 'smoke', offline: true }), (e) => e.code === 'E_OFFLINE_MISSING')
+            assert.equal(nFetch, 0)
+            //規則: 未給與 false 者不帶 offline, 快取無則下載(此處網路替身拒絕, 故仍 reject)
+            for (let [i, o] of [{}, { offline: false }].entries()) {
+                nFetch = 0
+                await assert.rejects(wss(path.join(fdS, `ooff${i + 2}`), { scenario, mode: 'smoke', ...o }))
+                assert.ok(nFetch > 0, `${i}: 應嘗試下載`)
+            }
+        }
+        finally {
+            for (let k of ['W_BIN_OFFLINE', 'W_BIN_MIRROR']) {
+                if (bak[k] !== undefined) process.env[k] = bak[k]
+            }
+        }
+    })
+
+    it('建立資料夾失敗: 固定詞彙加錯誤碼, 不帶路徑', async function () {
+        let fp = path.join(fdS, 'ZZMARKER-isfile')
+        fs.writeFileSync(fp, 'x', 'utf8')
+        //規則: Node 原生錯誤之訊息(含路徑)改以固定詞彙加錯誤碼呈現, code 保留(dspec V20)
+        await assert.rejects(wss(fp, { scenario, mode: 'smoke', k6Path: fakeS }), (e) => e.message === '無法寫入 fdOut 指定之資料夾: EEXIST' && e.code === 'EEXIST')
+        let orig = fs.mkdirSync
+        fs.mkdirSync = function (p, ...args) {
+            if (path.basename(String(p)).endsWith('_ZZMARKER-mk')) throw Object.assign(new Error(`EACCES: permission denied, mkdir '${p}'`), { code: 'EACCES' })
+            return orig.call(fs, p, ...args)
+        }
+        let err = null
+        try {
+            err = await wss(path.join(fdS, 'omk'), { scenario, mode: 'smoke', k6Path: fakeS, label: 'ZZMARKER-mk' }).then(() => null, (e) => e)
+        }
+        finally {
+            fs.mkdirSync = orig
+        }
+        assert.ok(err, 'should reject')
+        assert.equal(err.message, '無法寫入 fdOut 下之結果資料夾: EACCES')
+        assert.equal(err.code, 'EACCES')
     })
 
 })

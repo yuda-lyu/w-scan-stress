@@ -734,7 +734,7 @@ describe('WScanStress: 以 ensureBins 取得 k6.exe(整個 src/ 之副本＋合�
     it('已移除之選項 fdTools 明確拒絕(不留相容層、不默默忽略): 不取得 k6、不啟動任何程式、不建立任何夾', async function () {
         const cacheRoot = path.join(fdt, 'cache-e')
         const fdTools = path.join(fdt, 'legacy-tools')
-        await assert.rejects(run({ fdTools }, { W_BIN_CACHE: cacheRoot, W_BIN_MIRROR: mirror, W_BIN_OFFLINE: '1' }), /opt\.fdTools 已移除.*W_BIN_CACHE/)
+        await assert.rejects(run({ fdTools }, { W_BIN_CACHE: cacheRoot, W_BIN_MIRROR: mirror, W_BIN_OFFLINE: '1' }), /invalid opt\.fdTools: removed, use opt\.k6Path or env W_BIN_CACHE/)
         assert.ok(!fs.existsSync(fdTools))
         assert.ok(!fs.existsSync(cacheRoot))
         assert.deepStrictEqual(calls.spawnSync.filter((v) => isK6(v.cmd)), [])

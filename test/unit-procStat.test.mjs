@@ -104,12 +104,32 @@ describe('procStat', function () {
         })
 
         it('查詢失敗: Get-NetTCPConnection 逾時或失敗而 netstat 查無, 拋錯而非回傳空陣列', function () {
-            //規則: 查詢失敗一律拋錯, 不以空陣列代表(失敗不得與無人監聽混淆); 訊息為失敗原因
-            assert.throws(() => run({ netstat: ok(ns(BG)), powershell: err('ETIMEDOUT') }), /powershell timeout/)
-            assert.throws(() => run({ netstat: ok(ns(BG)), powershell: err('ENOENT') }), /powershell error\[ENOENT\]/)
-            assert.throws(() => run({ netstat: ok(ns(BG)), powershell: ok('', 3) }), /powershell code\[3\]/)
+            //規則: 查詢失敗一律拋錯, 不以空陣列代表(失敗不得與無人監聽混淆); 訊息為固定文字加各資料來源之結果
+            assert.throws(() => run({ netstat: ok(ns(BG)), powershell: err('ETIMEDOUT') }), { message: '監聽查詢失敗(netstat none, powershell timeout)' })
+            assert.throws(() => run({ netstat: ok(ns(BG)), powershell: err('ENOENT') }), { message: '監聽查詢失敗(netstat none, powershell error)' })
+            assert.throws(() => run({ netstat: ok(ns(BG)), powershell: ok('', 3) }), { message: '監聽查詢失敗(netstat none, powershell code 3)' })
+            assert.throws(() => run({ netstat: ok(ns(BG)), powershell: ok('garbage') }), { message: '監聽查詢失敗(netstat none, powershell parse)' })
             //兩者皆失敗
-            assert.throws(() => run({ netstat: err('ENOENT'), powershell: err('ENOENT') }), /netstat error\[ENOENT\].*powershell error\[ENOENT\]/)
+            assert.throws(() => run({ netstat: err('ENOENT'), powershell: err('ENOENT') }), { message: '監聽查詢失敗(netstat error, powershell error)' })
+            assert.throws(() => run({ netstat: ok('', 1), powershell: err('ETIMEDOUT') }), { message: '監聽查詢失敗(netstat code 1, powershell timeout)' })
+        })
+
+        it('查詢失敗: 訊息不帶原生文字(可能含系統路徑), 原因保留於 cause; snapProcs 之 { error } 亦同', function () {
+            let e0 = Object.assign(new Error('spawn C:\\ZZMARKER\\System32\\netstat.exe ENOENT'), { code: 'ENOENT' })
+            let bad = { status: null, stdout: '', error: e0 }
+            let got = null
+            try {
+                run({ netstat: bad, powershell: bad })
+            }
+            catch (e) {
+                got = e
+            }
+            //規則: 查詢失敗之訊息為固定文字, 不直接印可能含本機路徑之原文; 原始原因以 cause 保留
+            assert.equal(got.message, '監聽查詢失敗(netstat error, powershell error)')
+            assert.ok(got.cause instanceof Error)
+            assert.match(got.cause.message, /ENOENT/)
+            let r = snapProcs({ a: P }, { platform: 'win32', exec: fakeExec({ netstat: bad, powershell: bad }) })
+            assert.deepEqual(r, { a: { error: '監聽查詢失敗(netstat error, powershell error)' } })
         })
 
         it('多個行程監聽同一埠: 回傳全部 PID(去重, 數字, 由小到大)', function () {
@@ -171,7 +191,7 @@ describe('procStat', function () {
             process.env.SystemRoot = 'Z:\\__no_such_system_root__'
             try {
                 //規則: 查詢失敗一律拋錯, 不以空陣列代表
-                assert.throws(() => pidOfPort(port), /listener query failed/)
+                assert.throws(() => pidOfPort(port), { message: '監聽查詢失敗(netstat error, powershell error)' })
             }
             finally {
                 process.env.SystemRoot = sysRoot
@@ -279,8 +299,7 @@ describe('procStat', function () {
             //規則: 無人監聽該埠者為null
             assert.equal(r.b, null)
             //規則: 查詢監聽者失敗者為{error}(失敗原因字串), 不與無人監聽混淆
-            assert.equal(typeof r.c.error, 'string')
-            assert.match(r.c.error, /powershell timeout/)
+            assert.equal(r.c.error, '監聽查詢失敗(netstat none, powershell timeout)')
             assert.deepEqual(Object.keys(r.c), ['error'])
         })
 

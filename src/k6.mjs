@@ -7,10 +7,10 @@ import { spawn } from 'node:child_process'
 import execCli from 'wsemi/src/execCli.mjs'
 import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
-import isobj from 'wsemi/src/isobj.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import iseobj from 'wsemi/src/iseobj.mjs'
 import { GATE_METRICS } from './config.mjs'
-import { genSessionMasker } from './scenario.mjs'
+import { genSessionMasker, writeError } from './scenario.mjs'
 
 
 /**
@@ -24,8 +24,17 @@ export function locateK6Script() {
     const here = dirname(fileURLToPath(import.meta.url))
     const cands = [join(here, 'k6Scenario.js'), join(here, '..', 'src', 'k6Scenario.js')]
     const fp = cands.find((p) => fsIsFile(p, { followLink: true }))
-    if (!fp) throw new Error(`找不到 k6 腳本: ${cands.join(', ')}`)
+    if (!fp) throw new Error('找不到 k6 腳本(本套件之 src/k6Scenario.js), 請確認套件安裝完整')
     return fp
+}
+
+
+//k6FailText, 由 execCli 失敗結果之 failReason(固定詞彙)取原因: exit 為離開碼, timeout、stuck(逾時後子行程未結束)為逾時,
+//error(未能啟動)為系統錯誤碼, 其餘(params 輸入無效、signal 被訊號終止等)與無錯誤碼者為啟動失敗; 不解析其 error 文字(含執行檔路徑)
+const k6FailText = (r) => {
+    if (r.failReason === 'exit') return `離開碼 ${r.code}`
+    if (r.failReason === 'timeout' || r.failReason === 'stuck') return '逾時'
+    return r.errorCode || '啟動失敗'
 }
 
 
@@ -35,12 +44,12 @@ export function locateK6Script() {
  * 批次檔(.cmd、.bat)拒收：施壓時以spawn啟動k6，批次檔無法啟動
  *
  * @param {String} exe 輸入k6執行檔路徑字串
- * @returns {Promise} 回傳Promise，resolve回傳k6之版本字串，reject回傳錯誤訊息
+ * @returns {Promise} 回傳Promise，resolve回傳k6之版本字串，reject回傳錯誤：批次檔為'invalid opt.k6Path: must be a k6 executable, not a .cmd or .bat file'(只有opt.k6Path可能指定批次檔)，其餘為「無法執行 k6(<離開碼、逾時、系統錯誤碼或啟動失敗>)」，不帶執行檔路徑
  */
 export async function k6Version(exe) {
-    if (/\.(cmd|bat)$/i.test(exe)) throw new Error(`無法執行 k6:${exe}(批次檔不受支援, 須為 k6 執行檔)`)
+    if (/\.(cmd|bat)$/i.test(exe)) throw new Error('invalid opt.k6Path: must be a k6 executable, not a .cmd or .bat file')
     const r = await execCli(exe, ['version'], { timeoutMs: 30000 })
-    if (!r.ok) throw new Error(`無法執行 k6:${exe}(${/^Exit code /.test(r.error) ? `離開碼 ${r.code}` : r.error})`)
+    if (!r.ok) throw new Error(`無法執行 k6(${k6FailText(r)})`)
     return (r.stdout || '').trim()
 }
 
@@ -68,7 +77,7 @@ export function runK6(exe, fpScript, env, fdLevel, quiet, secrets = []) {
             if (ch) ch.kill()
             if (settled) return
             settled = true
-            reject(new Error(`無法寫入 k6.log:${err.message}`))
+            reject(writeError('k6.log', err))
         })
         //stdout、stderr 各一個遮罩器; emit 把交出之已遮蔽文字寫入 k6.log 與主控台
         const sinks = [
@@ -86,7 +95,7 @@ export function runK6(exe, fpScript, env, fdLevel, quiet, secrets = []) {
             settled = true
             for (const sink of sinks) emit(sink, sink.mask.flush())
             ws.end((err) => {
-                if (err) reject(new Error(`無法寫入 k6.log:${err.message}`))
+                if (err) reject(writeError('k6.log', err))
                 else done()
             })
         }
@@ -95,13 +104,13 @@ export function runK6(exe, fpScript, env, fdLevel, quiet, secrets = []) {
         }
         catch (err) {
             //Windows 對無法執行之檔案(如非執行檔)會同步拋錯(spawn UNKNOWN)
-            settle(() => reject(new Error(`無法啟動 k6:${exe}(${err.message})`)))
+            settle(() => reject(new Error(`無法啟動 k6(${err.code || '未知原因'})`)))
             return
         }
         ch.stdout.on('data', (b) => emit(sinks[0], sinks[0].mask.push(b)))
         ch.stderr.on('data', (b) => emit(sinks[1], sinks[1].mask.push(b)))
         ch.on('error', (err) => {
-            settle(() => reject(new Error(`無法啟動 k6:${exe}(${err.message})`)))
+            settle(() => reject(new Error(`無法啟動 k6(${err.code || '未知原因'})`)))
         })
         ch.on('close', (code) => {
             settle(() => resolve(code))
@@ -122,8 +131,8 @@ export function runK6(exe, fpScript, env, fdLevel, quiet, secrets = []) {
 export function gateTriggered(fpSummary) {
     const r = fsReadJson(fpSummary)
     if (r.error) return true
-    const m = isobj(r.success) ? r.success.metrics : null
-    if (!isobj(m)) return true
+    const m = isPlainObj(r.success) ? r.success.metrics : null
+    if (!isPlainObj(m)) return true
     for (const k of GATE_METRICS) {
         const th = m[k] && m[k].thresholds
         if (!iseobj(th)) return true

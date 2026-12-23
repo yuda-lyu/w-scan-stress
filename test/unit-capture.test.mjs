@@ -7,19 +7,23 @@
 //   XMLHttpRequest 送出之二進位本體(Blob)經攔截後交 decode 解讀, decode 之回傳併入紀錄; 網址之查詢參數名含 token 等者遮蔽為 <masked>;
 //   擷取結果存於 fpOut; 步驟失敗時印出訊息並繼續後續步驟, 失敗之階段記於 failedSteps; 給 fpBase 則與上次比對各階段之請求(以 keyOf 取鍵、skip 者不比對);
 //   給 launchBrowser 則以其回傳之瀏覽器擷取, 結束時關閉之;
-//   請求歸屬於其完成當下之階段(不因處理延遲而移到下一階段); 事件處理之錯誤不成為未處理之 rejection, 收尾時以原錯誤 reject 並關閉瀏覽器;
+//   請求歸屬於其完成當下之階段(不因處理延遲而移到下一階段); 事件處理之錯誤不成為未處理之 rejection, 收尾時 reject 並關閉瀏覽器;
 //   收尾時排空事件工作(等待期間才完成之請求不遺漏); fpBase 與 fpOut 為同一檔案時先讀取上次結果再覆寫(以假瀏覽器驗證, 不需瀏覽器);
 //   預設啟動點經 w-playwright 之 launchChromium(以 setBrowserTypeForTest 之替身斷言送出之選項含守門參數, 不啟動瀏覽器; 缺檔之失敗為帶 code 之錯誤);
-//   注入 launchBrowser 者不呼叫 w-playwright(注入者須自行注入 wpw.launchChromium)
+//   注入 launchBrowser 者不呼叫 w-playwright(注入者須自行注入 wpw.launchChromium);
+//   opt 各鍵嚴格讀取: 未給(undefined、null)取預設, 給了而無效或讀取拋錯即以 invalid opt.<鍵>: must … 拒絕, 先於啟動瀏覽器與寫檔;
+//   瀏覽器介面之錯誤為「<動作>失敗(<錯誤碼或未知原因>)」, 不帶原文, 原始錯誤保留於 cause; 使用方注入之函數自拋之錯誤原樣拋出
 //   (「實擷」需受管之 headless shell: 未安裝時先執行 await wpw.ensureChromium(); 本檔不啟動真 Chrome、Edge 或完整 Chromium)
 //
 import { strict as assert } from 'assert'
 import { EventEmitter } from 'events'
 import fs from 'fs'
 import path from 'path'
+import { mock } from 'node:test'
 import wpw from 'w-playwright'
 import capture, { diffCapture, maskUrlDef } from '../src/capture.mjs'
 import startDemoServer from './tools/demoServer.mjs'
+import { tapSpawn, captureConsole } from './tools/spawnTap.mjs'
 
 
 describe('capture: maskUrlDef、diffCapture', function () {
@@ -49,8 +53,16 @@ describe('capture: 實擷', function () {
     let fd = path.resolve('./test/_tmp/capture')
     let demo
     let token
+    let restoreLaunch
 
     before(async function () {
+        //守門: 本組只許真啟動受管之 headless shell; 被測碼若改成有頭、指定通道或執行檔, 即以錯誤現形而不開出可見視窗或安裝版瀏覽器
+        restoreLaunch = wpw.setBrowserTypeForTest({
+            launch: async (o, next) => {
+                if (o.headless === false || o.channel || o.executablePath) throw new Error('測試守門: 只許啟動受管之 headless shell')
+                return next()
+            },
+        })
         fs.rmSync(fd, { recursive: true, force: true })
         demo = await startDemoServer({ port: 8092 })
         let res = await fetch(`${demo.url}/api/login`, { method: 'POST', body: JSON.stringify({ account: 'demo', password: 'demo-pass' }) })
@@ -58,6 +70,7 @@ describe('capture: 實擷', function () {
     })
 
     after(async function () {
+        restoreLaunch()
         await demo.close()
         fs.rmSync(fd, { recursive: true, force: true })
         assert.ok(!fs.existsSync(fd))
@@ -149,7 +162,7 @@ describe('capture: 實擷', function () {
         let j = JSON.parse(fs.readFileSync(r.fpOut, 'utf8'))
         assert.deepEqual(j.failedSteps, ['S2_壞'])
         assert.ok(j.reqs.some((q) => q.stage === 'S3_輪詢' && q.path === '/api/poll'), JSON.stringify(j.reqs))
-        assert.ok(logs.some((s) => s.includes('步驟[S2_壞]失敗: boom')), logs.join('\n'))
+        assert.ok(logs.some((s) => s.includes('步驟 steps[1] 失敗: boom')), logs.join('\n'))
     })
 
     it('launchBrowser 注入: 以其回傳之瀏覽器擷取, 結束時關閉之', async function () {
@@ -180,13 +193,21 @@ describe('capture: 事件處理(假瀏覽器, 不需 playwright 之瀏覽器)', 
     let fd = path.resolve('./test/_tmp/capture_fake')
     let sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
     let U = 'http://127.0.0.1:8099'
+    let restoreLaunch
 
     before(function () {
+        //守門: 本組一律注入假瀏覽器, 被測碼若改走預設啟動點即以錯誤現形, 不啟動任何瀏覽器
+        restoreLaunch = wpw.setBrowserTypeForTest({
+            launch: async () => {
+                throw new Error('測試守門: 本組不啟動瀏覽器')
+            },
+        })
         fs.rmSync(fd, { recursive: true, force: true })
         fs.mkdirSync(fd, { recursive: true })
     })
 
     after(function () {
+        restoreLaunch()
         fs.rmSync(fd, { recursive: true, force: true })
         assert.ok(!fs.existsSync(fd))
     })
@@ -241,7 +262,7 @@ describe('capture: 事件處理(假瀏覽器, 不需 playwright 之瀏覽器)', 
         assert.deepEqual(j.reqs.map((q) => `${q.stage} ${q.path}`), ['S1_first /a'])
     })
 
-    it('事件處理拋錯: 不成為未處理之 rejection, 收尾時以原錯誤 reject 並關閉瀏覽器', async function () {
+    it('事件處理拋錯(使用方之 classify): 不成為未處理之 rejection, 收尾時以原錯誤 reject 並關閉瀏覽器', async function () {
         let { browser, page } = fakeBrowser()
         let unhandled = []
         let h = (reason) => unhandled.push(reason)
@@ -324,9 +345,9 @@ describe('capture: 事件處理(假瀏覽器, 不需 playwright 之瀏覽器)', 
             return fakeBrowser().browser
         }
         //規則: 須給網頁網址(opt.url); opt 為 null 視為未給
-        await assert.rejects(capture(path.join(fd, 'n.json'), null), /須給網頁網址/)
+        await assert.rejects(capture(path.join(fd, 'n.json'), null), /invalid opt\.url: must be a non-empty string or URL/)
         for (let url of [{}, 5, true, '', ['http://127.0.0.1:8099']]) {
-            await assert.rejects(capture(path.join(fd, 'n.json'), { url, launchBrowser }), /須給網頁網址/, String(url))
+            await assert.rejects(capture(path.join(fd, 'n.json'), { url, launchBrowser }), /invalid opt\.url: must be a non-empty string or URL/, String(url))
         }
         assert.equal(started, 0)
     })
@@ -339,7 +360,7 @@ describe('capture: 事件處理(假瀏覽器, 不需 playwright 之瀏覽器)', 
 
     it('maskUrl 給了而非函數: 拒絕(不改用預設之遮蔽)', async function () {
         //規則: 網址遮蔽函數給了而無效即拒絕
-        await assert.rejects(capture(path.join(fd, 'mu.json'), { url: U, maskUrl: 'x', launchBrowser: async () => fakeBrowser().browser, steps: [] }), /opt\.maskUrl 須為函數/)
+        await assert.rejects(capture(path.join(fd, 'mu.json'), { url: U, maskUrl: 'x', launchBrowser: async () => fakeBrowser().browser, steps: [] }), /^Error: invalid opt\.maskUrl: must be a function$/)
     })
 
     it('maskUrl 讀取拋錯: 拒絕(不改用預設之遮蔽)', async function () {
@@ -351,7 +372,7 @@ describe('capture: 事件處理(假瀏覽器, 不需 playwright 之瀏覽器)', 
             },
         })
         //規則: 網址遮蔽函數讀不到即拒絕
-        await assert.rejects(capture(path.join(fd, 'mu2.json'), o), /opt\.maskUrl 讀取失敗/)
+        await assert.rejects(capture(path.join(fd, 'mu2.json'), o), /^Error: invalid opt\.maskUrl: must be a function$/)
     })
 
     it('decode、步驟拋出非 Error 之值: 以其訊息記錄; fpBase 內容損毀之訊息不帶檔案內容', async function () {
@@ -393,9 +414,9 @@ describe('capture: 事件處理(假瀏覽器, 不需 playwright 之瀏覽器)', 
         let j = JSON.parse(fs.readFileSync(r.fpOut, 'utf8'))
         //規則: 解讀失敗記於該筆之 decodeError; 步驟失敗印首列訊息並繼續
         assert.equal(j.reqs[0].decodeError, '解碼失敗-字串')
-        assert.ok(logs.some((m) => m.includes('步驟[S2_two]失敗: 步驟失敗-字串') && !m.includes('第二列')), logs.join('\n'))
+        assert.ok(logs.some((m) => m.includes('步驟 steps[1] 失敗: 步驟失敗-字串') && !m.includes('第二列')), logs.join('\n'))
         //規則: 無法讀取上次之擷取結果者不比對, 訊息不帶檔案內容
-        let warn = logs.find((m) => m.includes('無法讀取上次之擷取結果'))
+        let warn = logs.find((m) => m.includes('上次擷取結果'))
         assert.ok(warn && !warn.includes('SECRETSNIPPET'), logs.join('\n'))
         assert.equal(r.diff, null)
     })
@@ -499,6 +520,284 @@ describe('capture: 事件處理(假瀏覽器, 不需 playwright 之瀏覽器)', 
         //規則: 寫入器回字串原因者原樣併入訊息(不帶路徑), 資料夾內容不動
         assert.equal(err && err.message, '無法寫入 擷取結果(fpOut): invalid fp: must be a file or not exist')
         assert.deepStrictEqual(fs.readdirSync(fpOut), [])
+    })
+
+    //擷取 console.log 之文字
+    let withLogs = async (fun) => {
+        let logs = []
+        let orig = console.log
+        console.log = (m) => logs.push(String(m))
+        try {
+            await fun()
+        }
+        finally {
+            console.log = orig
+        }
+        return logs
+    }
+
+    it('函數鍵給了而非函數或讀取拋錯: 啟動瀏覽器前以固定訊息拒絕, 不寫結果, 訊息不帶值', async function () {
+        let started = 0
+        let launchBrowser = async () => {
+            started++
+            return fakeBrowser().browser
+        }
+        //launchBrowser 之案另給不存在之 executablePath: 未拒絕時亦無法起任何瀏覽器
+        let base = { url: U, steps: [], executablePath: path.join(fd, 'no-such-browser.exe') }
+        let n = 0
+        for (let key of ['maskUrl', 'classify', 'prepare', 'decode', 'launchBrowser']) {
+            let re = new RegExp(`^Error: invalid opt\\.${key}: must be a function$`)
+            for (let [label, v] of [['str', 'ZZMARKER'], ['num', 1], ['bool', true], ['obj', {}], ['getter', undefined]]) {
+                let fpOut = path.join(fd, `strict-${n++}.json`)
+                let o = key === 'launchBrowser' ? { ...base } : { ...base, launchBrowser }
+                if (label === 'getter') {
+                    Object.defineProperty(o, key, {
+                        enumerable: true,
+                        get() {
+                            throw new Error('ZZMARKER')
+                        },
+                    })
+                }
+                else {
+                    o[key] = v
+                }
+                //規則: 函數鍵(maskUrl、classify、prepare、decode、launchBrowser)給了而無效或讀取拋錯即拒絕, 訊息不帶值
+                await assert.rejects(capture(fpOut, o), re, `${key} ${label}`)
+                assert.ok(!fs.existsSync(fpOut), `${key} ${label}`)
+            }
+        }
+        assert.equal(started, 0)
+    })
+
+    it('函數鍵為 null、undefined 或繼承者: 視為未給而用預設', async function () {
+        for (let v of [null, undefined]) {
+            let fpOut = path.join(fd, `dft-${v === null ? 'null' : 'undef'}.json`)
+            //規則: 未給(undefined、null)取預設
+            let r = await capture(fpOut, { url: U, steps: [], launchBrowser: async () => fakeBrowser().browser, maskUrl: v, classify: v, prepare: v, decode: v })
+            assert.equal(JSON.parse(fs.readFileSync(r.fpOut, 'utf8')).url, '/')
+        }
+        //規則: 只讀自有屬性, 繼承之鍵不生效
+        Object.defineProperty(Object.prototype, 'maskUrl', { value: 'ZZMARKER', configurable: true }) // eslint-disable-line no-extend-native
+        try {
+            await capture(path.join(fd, 'inh.json'), { url: U, steps: [], launchBrowser: async () => fakeBrowser().browser })
+        }
+        finally {
+            delete Object.prototype.maskUrl
+        }
+        assert.ok(fs.existsSync(path.join(fd, 'inh.json')))
+    })
+
+    it('步驟失敗之主控台訊息不帶 opt.url 與輸入值(只取網路錯誤代碼); 完成訊息不帶 fpOut', async function () {
+        let secretUrl = 'http://127.0.0.1:8099/ZZMARKER'
+        let fpOut = path.join(fd, 'ZZMARKER-out.json')
+        let logs = await withLogs(async () => {
+            for (let msg of [`page.goto: net::ERR_CONNECTION_REFUSED at ${secretUrl}`, `page.goto: Timeout 30000ms exceeded at ${secretUrl}`]) {
+                let { browser, page } = fakeBrowser()
+                page.waitForTimeout = async () => {} //預設步驟於開啟後等 10 秒
+                page.goto = async () => {
+                    throw new Error(msg)
+                }
+                await capture(fpOut, { url: secretUrl, launchBrowser: async () => browser, steps: null })
+            }
+        })
+        //規則: 預設步驟之訊息帶網址, 只印網路錯誤代碼或固定說明(V20)
+        assert.ok(logs.some((m) => m === '步驟 steps[0] 失敗: net::ERR_CONNECTION_REFUSED'), logs.join('\n'))
+        assert.ok(logs.some((m) => m === '步驟 steps[0] 失敗: 無法開啟 opt.url'), logs.join('\n'))
+        //規則: 主控台不帶輸入值與使用者路徑
+        assert.ok(!logs.join('\n').includes('ZZMARKER'), logs.join('\n'))
+    })
+
+    //一筆帶 x-cap-id 之請求, 回傳請求本體位元組數與等待本體之時間; deliverAfterMs 後由頁面回傳本體(null 為永不回傳)
+    //時間以假計時器推進(每次 50ms), 量得者不受機器負載影響: 自讀 x-cap-id(開始等待之前一句)起, 至讀 timing(等待結束之後一句)止
+    let capBody = async (name, deliverAfterMs) => {
+        let { browser, page } = fakeBrowser()
+        let deliver = null
+        page.exposeFunction = async (n, f) => {
+            deliver = f
+        }
+        //關閉瀏覽器等到計時器還原之後, 使其後之寫檔(失敗時以計時器重試)不受假計時器影響
+        let restored = null
+        let pmRestored = new Promise((resolve) => {
+            restored = resolve
+        })
+        browser.close = () => pmRestored
+        let now = 0
+        let st = { begin: null, end: null, done: false }
+        let req = {
+            ...fakeReq('/a'),
+            response: async () => ({ status: () => 200, body: async () => Buffer.from('ok'), headers: () => ({}) }), //不用計時器
+            headers: () => {
+                st.begin ??= now
+                return { 'x-cap-id': 'c1' }
+            },
+            postDataBuffer: () => Buffer.from('pdb'),
+            timing: () => {
+                st.end ??= now
+                return { responseEnd: 5, requestStart: 1 }
+            },
+        }
+        let turn = () => new Promise((resolve) => {
+            setImmediate(resolve)
+        })
+        mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+        let clock = mock.method(performance, 'now', () => now)
+        let pm = null
+        try {
+            pm = capture(path.join(fd, `${name}.json`), {
+                url: U,
+                launchBrowser: async () => browser,
+                steps: [{
+                    name: 'one',
+                    run: () => {
+                        page.emit('requestfinished', req)
+                        if (deliverAfterMs !== null) setTimeout(() => deliver('c1', Buffer.from('hello-body').toString('base64')), deliverAfterMs)
+                    },
+                }],
+            }).finally(() => {
+                st.done = true
+            })
+            pm.catch(() => {}) //失敗於下方 await 時拋出
+            for (let i = 0; i < 1000 && st.begin === null && !st.done; i++) await turn()
+            await turn() //使等待之計時器已建立
+            while (st.end === null && !st.done && now < 10000) {
+                now += 50
+                mock.timers.tick(50)
+                await turn()
+            }
+        }
+        finally {
+            clock.mock.restore()
+            mock.timers.reset()
+            restored()
+        }
+        assert.ok(st.begin !== null && st.end !== null, `${name}: 推進 ${now} 毫秒仍未結束等待`)
+        let r = await pm
+        let reqBytes = JSON.parse(fs.readFileSync(r.fpOut, 'utf8')).reqs[0].reqBytes
+        return { reqBytes, ms: st.end - st.begin }
+    }
+
+    it('請求本體由頁面稍後回傳: 等到為止; 逾 2 秒未回傳者改取 postDataBuffer', async function () {
+        //規則: 本體非同步回傳者等其到達(最多 2 秒); 到達即繼續(每 100ms 查一次), 不須等滿
+        assert.deepEqual(await capBody('body-soon', 150), { reqBytes: 10, ms: 200 })
+        assert.deepEqual(await capBody('body-late', 1850), { reqBytes: 10, ms: 1900 })
+        //規則: 滿 2 秒未回傳者不拋錯, 改取 postDataBuffer
+        assert.deepEqual(await capBody('body-never', null), { reqBytes: 3, ms: 2000 })
+    })
+
+    it('opt 非一般物件: 以固定訊息拒絕, 不啟動瀏覽器', async function () {
+        class Opt {}
+        let revoked = new Proxy({}, {
+            getPrototypeOf() {
+                throw new Error('ZZMARKER')
+            },
+        })
+        for (let [label, v] of [['num', 5], ['str', 'ZZMARKER'], ['arr', []], ['inst', new Opt()], ['bad', revoked]]) {
+            //規則: opt 給了而非一般物件(陣列、原始值、類別實例、判型即拋錯)即拒絕, 訊息不帶值
+            await assert.rejects(capture(path.join(fd, 'optbad.json'), v), /^Error: invalid opt: must be a readable object$/, label)
+        }
+        assert.ok(!fs.existsSync(path.join(fd, 'optbad.json')))
+    })
+
+    it('未給 steps: 單一步驟 entry 以 domcontentloaded 開啟 opt.url, 之後等 10 秒', async function () {
+        let { browser, page } = fakeBrowser()
+        let gotos = []
+        let waits = []
+        page.goto = async (...a) => {
+            gotos.push(a)
+            page.emit('requestfinished', fakeReq('/entry'))
+        }
+        page.waitForTimeout = async (ms) => {
+            waits.push(ms)
+        }
+        let r = await capture(path.join(fd, 'default-steps.json'), { url: U, launchBrowser: async () => browser })
+        //規則: 預設步驟 {name:'entry', run: 開啟 opt.url(waitUntil domcontentloaded), waitMs:10000}
+        assert.deepStrictEqual(gotos, [[U, { waitUntil: 'domcontentloaded' }]])
+        assert.deepStrictEqual(waits, [10000])
+        assert.deepStrictEqual(JSON.parse(fs.readFileSync(r.fpOut, 'utf8')).reqs.map((q) => q.stage), ['S1_entry'])
+    })
+
+    it('prepare: 以 opt 為 this 呼叫, 傳入 {page, context, url}', async function () {
+        let { browser, page } = fakeBrowser()
+        let context = await browser.newContext()
+        browser.newContext = async () => context
+        let got = null
+        let self = null
+        let o = {
+            url: U,
+            steps: [],
+            launchBrowser: async () => browser,
+            prepare(a) {
+                self = this
+                got = a
+            },
+        }
+        await capture(path.join(fd, 'prepare.json'), o)
+        //規則: opt.prepare 傳入 {page, context, url}, 以 opt 為 this
+        assert.equal(self, o)
+        assert.equal(got.page, page)
+        assert.equal(got.context, context)
+        assert.equal(got.url, U)
+    })
+
+    it('fpBase 無法讀取或內容為空: 以固定文字加原因之首列提示, 不比對', async function () {
+        let logsOf = async (fpBase) => {
+            let logs = await withLogs(async () => {
+                let r = await capture(path.join(fd, 'base-out.json'), { url: U, steps: [], launchBrowser: async () => fakeBrowser().browser, fpBase })
+                //規則: 無法讀取上次之擷取結果者不比對
+                assert.equal(r.diff, null)
+            })
+            return logs.filter((m) => m.includes('上次擷取結果'))
+        }
+        let head = '無法讀取 opt.fpBase 指定之上次擷取結果, 不比對: '
+        //內容為 JSON 之 null: 讀取成功但內容為空
+        let fpNull = path.join(fd, 'base-null.json')
+        fs.writeFileSync(fpNull, 'null', 'utf8')
+        //規則: 讀取無錯誤訊息者以固定文字「內容為空」
+        assert.deepStrictEqual(await logsOf(fpNull), [`${head}內容為空`])
+        //fpBase 為資料夾: 讀取失敗, 原因取首列
+        let fpDir = path.join(fd, 'base-dir')
+        fs.mkdirSync(fpDir, { recursive: true })
+        let origR = fs.readFileSync
+        fs.readFileSync = function (fp, ...a) {
+            if (path.basename(String(fp)) === 'base-dir') throw new Error('READFAIL-first\nREADFAIL-second')
+            return origR.call(fs, fp, ...a)
+        }
+        let got
+        try {
+            got = await logsOf(fpDir)
+        }
+        finally {
+            fs.readFileSync = origR
+        }
+        //規則: 原因只取首列
+        assert.equal(got.length, 1)
+        assert.match(got[0], new RegExp(`^${head.replace(/[.()]/g, '\\$&')}(Error: )?READFAIL-first$`))
+    })
+
+    it('完成訊息: 請求數、失敗步驟數(無失敗者不附)', async function () {
+        let run = async (steps) => {
+            let { browser, page } = fakeBrowser()
+            let logs = await withLogs(async () => {
+                await capture(path.join(fd, 'done.json'), { url: U, launchBrowser: async () => browser, steps: steps(page) })
+            })
+            return logs.filter((m) => m.startsWith('擷取 '))
+        }
+        let ok = await run((page) => [{
+            name: 'one',
+            run: () => {
+                page.emit('requestfinished', fakeReq('/a'))
+                page.emit('requestfinished', fakeReq('/b'))
+            },
+        }])
+        //規則: 完成訊息指出請求數, 寫入位置以固定名稱表示; 無失敗步驟者不附失敗段
+        assert.deepStrictEqual(ok, ['擷取 2 個請求(不含只計數者), 已存至 fpOut'])
+        let bad = await run(() => [{
+            run: () => {
+                throw new Error('x')
+            },
+        }])
+        //規則: 有失敗步驟者附個數
+        assert.deepStrictEqual(bad, ['擷取 0 個請求(不含只計數者), 已存至 fpOut; 失敗之步驟: 1 個(見結果之 failedSteps)'])
     })
 
 })
@@ -622,6 +921,527 @@ describe('capture: 啟動經 w-playwright(接線; 以 setBrowserTypeForTest 之�
         assert.equal(err.code, 'E_BROWSER_MISSING')
         assert.ok(err.message.includes('ensureChromium'), err.message)
         assert.ok(!err.message.includes('no-such'), err.message)
+    })
+
+})
+
+
+describe('capture: 各鍵之嚴格讀取(先於啟動瀏覽器、起子行程與寫檔)', function () {
+    this.timeout(30000)
+
+    let fd = path.resolve('./test/_tmp/capture_strict')
+    let U = 'http://127.0.0.1:8099'
+    let seq = 0
+
+    before(function () {
+        fs.rmSync(fd, { recursive: true, force: true })
+        fs.mkdirSync(fd, { recursive: true })
+    })
+
+    after(function () {
+        fs.rmSync(fd, { recursive: true, force: true })
+        assert.ok(!fs.existsSync(fd))
+    })
+
+    //fakeBrowser, 只實作 capture 用到之介面, 記錄各呼叫之引數
+    let fakeBrowser = () => {
+        let page = new EventEmitter()
+        let seen = { contexts: [], exposed: 0, inits: 0, waits: [], closed: 0 }
+        page.exposeFunction = async () => {
+            seen.exposed++
+        }
+        page.addInitScript = async () => {
+            seen.inits++
+        }
+        page.waitForTimeout = async (ms) => {
+            seen.waits.push(ms)
+        }
+        page.goto = async () => {}
+        let browser = {
+            newContext: async (o) => {
+                seen.contexts.push(o)
+                return { newPage: async () => page }
+            },
+            close: async () => {
+                seen.closed++
+            },
+        }
+        return { browser, page, seen }
+    }
+
+    //fakeReq, 立即有回應之請求
+    let fakeReq = (href) => ({
+        url: () => href,
+        resourceType: () => 'xhr',
+        response: async () => ({ status: () => 200, body: async () => Buffer.from('ok'), headers: () => ({}) }),
+        headers: () => ({}),
+        postDataBuffer: () => null,
+        timing: () => ({ responseEnd: 5, requestStart: 1 }),
+        method: () => 'GET',
+    })
+
+    //getterOf, 讀取鍵 key 即拋錯之物件
+    let getterOf = (key, o = {}) => Object.defineProperty(o, key, {
+        enumerable: true,
+        get() {
+            throw new Error('ZZMARKER')
+        },
+    })
+
+    //revoked, 任何操作皆拋錯之值
+    let revoked = () => {
+        let p = Proxy.revocable({}, {})
+        p.revoke()
+        return p.proxy
+    }
+
+    //rejects, 斷言以 msg 拒絕, 且未啟動瀏覽器(注入者與預設啟動點皆是)、未起子行程、未寫任何檔、主控台與訊息不帶傳入之值
+    let rejects = async (over, msg, label, inject = true) => {
+        let launched = 0
+        let launch = async () => {
+            launched++
+            return fakeBrowser().browser
+        }
+        let opt = { url: U, steps: [] }
+        if (inject) opt.launchBrowser = launch
+        Object.defineProperties(opt, Object.getOwnPropertyDescriptors(over))
+        let fpOut = path.join(fd, `r${++seq}.json`)
+        let before = fs.readdirSync(fd)
+        let restore = wpw.setBrowserTypeForTest({ launch })
+        let tap = tapSpawn()
+        let err = null
+        let con
+        try {
+            con = await captureConsole(async () => {
+                err = await capture(fpOut, opt).then(() => null, (e) => e)
+            })
+        }
+        finally {
+            tap.restore()
+            restore()
+        }
+        assert.ok(err, `${label}: 應拒絕`)
+        //規則: 訊息為 invalid opt.<鍵>: must …(dspec V19), 不帶傳入之值(V20)
+        assert.equal(err.message, msg, label)
+        assert.ok(!`${err.message}${con.out}${con.err}`.includes('ZZMARKER'), label)
+        //規則: 拒絕先於啟動瀏覽器、起子行程與寫檔
+        assert.deepStrictEqual([launched, tap.calls.length, fs.readdirSync(fd)], [0, 0, before], label)
+    }
+
+    //run, 以假瀏覽器執行一次, 回傳結果與呼叫紀錄
+    let run = async (over, emit = []) => {
+        let f = fakeBrowser()
+        let fpOut = path.join(fd, `ok${++seq}.json`)
+        let opt = {
+            url: U,
+            steps: [{
+                run: () => {
+                    for (let href of emit) f.page.emit('requestfinished', fakeReq(href))
+                },
+            }],
+            launchBrowser: async () => f.browser,
+        }
+        Object.defineProperties(opt, Object.getOwnPropertyDescriptors(over))
+        let r = null
+        await captureConsole(async () => {
+            r = await capture(fpOut, opt)
+        })
+        return { ...f, r, j: JSON.parse(fs.readFileSync(fpOut, 'utf8')) }
+    }
+
+    class Inst {
+        constructor() {
+            this.run = () => {}
+            this.width = 10
+            this.height = 10
+        }
+    }
+
+    let mArrS = 'invalid opt.steps: must be an array of step objects'
+    let mArrO = 'invalid opt.origins: must be an array of origins'
+    let mOrigin = (i) => `invalid opt.origins[${i}]: must be an origin such as 'https://example.com:8080'`
+    let mView = 'invalid opt.viewport: must be an object whose width and height are positive integers'
+    let mPath = 'must be an empty string or a non-blank path string without NUL characters'
+    let mChannel = `invalid opt.browserChannel: must be an empty string or a channel supported by w-playwright such as 'chrome' or 'msedge'`
+
+    it('url 非絕對網址: 以參數名定位拒絕(不拋原生之 Invalid URL)', async function () {
+        for (let v of ['ZZMARKER', '/ZZMARKER', '127.0.0.1', '//a/b', 'http://']) {
+            await rejects({ url: v }, 'invalid opt.url: must be an absolute URL', v)
+        }
+    })
+
+    it('steps: 非陣列、元素非一般物件、元素之各鍵無效或讀取拋錯即拒', async function () {
+        for (let [label, v] of [['str', 'ZZMARKER'], ['obj', { 0: { run() {} }, length: 1 }], ['num', 5], ['false', false], ['empty', ''], ['fun', () => []], ['revoked', revoked()]]) {
+            //規則: opt.steps 給了而非陣列即拒, 不得改為預設步驟
+            await rejects({ steps: v }, mArrS, `steps ${label}`)
+        }
+        await rejects(getterOf('steps'), mArrS, 'steps getter')
+        let ok = { name: 'a', run: () => {} }
+        for (let [label, v] of [['null', null], ['undefined', undefined], ['str', 'ZZMARKER'], ['fun', () => {}], ['arr', []], ['inst', new Inst()], ['revoked', revoked()]]) {
+            //規則: 每步為一般物件, 以索引定位
+            await rejects({ steps: [ok, v] }, 'invalid opt.steps[1]: must be a readable object', `step ${label}`)
+        }
+        //規則: 稀疏陣列之空位視為無效之步
+        await rejects({ steps: new Array(1) }, 'invalid opt.steps[0]: must be a readable object', 'step hole')
+        for (let [label, v] of [['str', 'ZZMARKER'], ['obj', {}], ['true', true], ['zero', 0]]) {
+            //規則: run 給了而非函數即拒(不得略過該步之動作)
+            await rejects({ steps: [ok, ok, { run: v }] }, 'invalid opt.steps[2].run: must be a function', `run ${label}`)
+        }
+        await rejects({ steps: [getterOf('run')] }, 'invalid opt.steps[0].run: must be a function', 'run getter')
+        for (let [label, v] of [['obj', { ZZMARKER: 1 }], ['true', true], ['arr', ['ZZMARKER']]]) {
+            //規則: name 為字串或數字
+            await rejects({ steps: [{ name: v }] }, 'invalid opt.steps[0].name: must be a string or a number', `name ${label}`)
+        }
+        await rejects({ steps: [getterOf('name')] }, 'invalid opt.steps[0].name: must be a string or a number', 'name getter')
+        for (let [label, v] of [['neg', -1], ['nan', NaN], ['inf', Infinity], ['big', 2147483648], ['str', 'ZZMARKER'], ['obj', {}], ['true', true]]) {
+            //規則: waitMs 為 0~2147483647 之毫秒數(逾此者計時器溢位而立即到期)
+            await rejects({ steps: [{ waitMs: v }] }, 'invalid opt.steps[0].waitMs: must be a number of milliseconds from 0 to 2147483647', `waitMs ${label}`)
+        }
+        await rejects({ steps: [getterOf('waitMs')] }, 'invalid opt.steps[0].waitMs: must be a number of milliseconds from 0 to 2147483647', 'waitMs getter')
+    })
+
+    it('steps 有效者照舊: 各鍵可省略; name 為數字或空字串; run 以該步為 this; 各值於啟動前只讀一次', async function () {
+        let selves = []
+        let given = []
+        let nRead = 0
+        let st = {
+            name: 7,
+            waitMs: 5,
+            run(o) {
+                selves.push(this)
+                given.push(o)
+            },
+        }
+        let once = Object.defineProperty({}, 'run', {
+            enumerable: true,
+            get() {
+                nRead++
+                return () => {
+                    throw new Error('x')
+                }
+            },
+        })
+        let a = await run({ steps: [st, {}, { name: '', waitMs: null, run: null }, once] })
+        //規則: run 以該步物件為 this 呼叫
+        assert.equal(selves.length, 1)
+        assert.equal(selves[0], st)
+        //規則: run 傳入 {page, context, url}(jsdoc 之 opt.steps)
+        assert.deepStrictEqual(Object.keys(given[0]).sort(), ['context', 'page', 'url'])
+        assert.equal(given[0].page, a.page)
+        assert.equal(await given[0].context.newPage(), a.page)
+        assert.equal(given[0].url, U)
+        //規則: 未給 waitMs(undefined、null)或 0 者不等待
+        assert.deepStrictEqual(a.seen.waits, [5])
+        //規則: 名稱為空者以序號為名; 失敗之步記於 failedSteps
+        assert.deepStrictEqual(a.r.failedSteps, ['S4_4'])
+        assert.equal(nRead, 1)
+        let f = await run({ steps: [{ name: 7, run: () => Promise.reject(new Error('x')) }, { name: '', run: () => Promise.reject(new Error('x')) }] })
+        assert.deepStrictEqual(f.r.failedSteps, ['S1_7', 'S2_2'])
+        //規則: 空陣列為不執行任何步驟
+        let e = await run({ steps: [] })
+        assert.deepStrictEqual([e.r.nReqs, e.r.failedSteps, e.seen.waits], [0, [], []])
+        for (let v of [undefined, null]) {
+            //規則: 未給(undefined、null)取預設: 開啟 opt.url 後等 10 秒
+            let d = await run({ steps: v })
+            assert.deepStrictEqual(d.seen.waits, [10000], String(v))
+        }
+    })
+
+    it('origins: 非陣列、元素非來源之標準寫法或讀取拋錯即拒; 有效者決定記錄之來源', async function () {
+        for (let [label, v] of [['str', 'http://ZZMARKER'], ['obj', {}], ['num', 5], ['false', false], ['set', new Set([U])], ['revoked', revoked()]]) {
+            //規則: opt.origins 給了而非陣列即拒(字串會以子字串比對而誤收他來源)
+            await rejects({ origins: v }, mArrO, `origins ${label}`)
+        }
+        await rejects(getterOf('origins'), mArrO, 'origins getter')
+        for (let [label, v] of [['num', 5], ['empty', ''], ['null', null], ['slash', `${U}/`], ['path', `${U}/ZZMARKER`], ['upper', 'HTTP://A.B'], ['port', 'http://a.b:80'], ['host', 'ZZMARKER'], ['url', new URL(U)]]) {
+            //規則: 元素須為來源之標準寫法(以 === 比對, 其餘寫法永不相符而靜默記不到任何請求)
+            await rejects({ origins: [U, v] }, mOrigin(1), `origin ${label}`)
+        }
+        await rejects({ origins: new Array(2) }, mOrigin(0), 'origin hole')
+
+        let emit = [`${U}/a`, 'https://other.test:8443/b', 'http://third.test/c']
+        let paths = (x) => x.j.reqs.map((q) => q.path).sort()
+        for (let v of [undefined, null]) {
+            //規則: 未給(undefined、null)為 opt.url 之來源
+            assert.deepStrictEqual(paths(await run({ origins: v }, emit)), ['/a'], String(v))
+        }
+        //規則: 只記錄 opt.origins 內之來源; 空陣列為皆不記錄
+        assert.deepStrictEqual(paths(await run({ origins: ['https://other.test:8443', 'http://third.test'] }, emit)), ['/b', '/c'])
+        assert.deepStrictEqual(paths(await run({ origins: [] }, emit)), [])
+        //規則: 不透明來源(如 file:)之標準寫法為 'null'
+        assert.deepStrictEqual(paths(await run({ url: 'file:///x.html', origins: ['null'] }, ['file:///d', `${U}/a`])), ['/d'])
+        assert.deepStrictEqual(paths(await run({ url: 'file:///x.html' }, ['file:///d', `${U}/a`])), ['/d'])
+    })
+
+    it('interceptXhrBody: 非布林或讀取拋錯即拒; false 不攔截, 未給者攔截', async function () {
+        for (let [label, v] of [['str', 'false'], ['zero', 0], ['one', 1], ['empty', ''], ['obj', {}]]) {
+            //規則: 決定是否改寫頁面之 XMLHttpRequest, 給了而非布林即拒
+            await rejects({ interceptXhrBody: v }, 'invalid opt.interceptXhrBody: must be a boolean', label)
+        }
+        await rejects(getterOf('interceptXhrBody'), 'invalid opt.interceptXhrBody: must be a boolean', 'getter')
+        for (let [v, n] of [[false, 0], [true, 1], [undefined, 1], [null, 1]]) {
+            let a = await run({ interceptXhrBody: v })
+            assert.deepStrictEqual([a.seen.exposed, a.seen.inits], [n, n], String(v))
+        }
+    })
+
+    it('viewport: 非一般物件、寬高非正整數或讀取拋錯即拒; 有效者原值傳入, 未給者 1600x900', async function () {
+        let bad = [['num', 5], ['str', 'ZZMARKER'], ['arr', [10, 10]], ['false', false], ['empty', {}], ['noH', { width: 10 }], ['noW', { height: 10 }], ['zero', { width: 0, height: 10 }], ['neg', { width: 10, height: -1 }], ['dec', { width: 10.5, height: 10 }], ['numstr', { width: '10', height: 10 }], ['inst', new Inst()], ['revoked', revoked()], ['getW', getterOf('width', { height: 10 })], ['getH', getterOf('height', { width: 10 })]]
+        for (let [label, v] of bad) {
+            //規則: 視窗大小決定網頁之版面與發出之請求, 給了而無效即拒
+            await rejects({ viewport: v }, mView, label)
+        }
+        await rejects(getterOf('viewport'), mView, 'getter')
+        for (let [v, want] of [[{ width: 800, height: 600 }, { width: 800, height: 600 }], [{ width: 1, height: 1 }, { width: 1, height: 1 }], [undefined, { width: 1600, height: 900 }], [null, { width: 1600, height: 900 }]]) {
+            let a = await run({ viewport: v })
+            assert.deepStrictEqual(a.seen.contexts, [{ viewport: want }], JSON.stringify(v))
+        }
+    })
+
+    it('fpBase、diff: 無效或讀取拋錯即拒; 未給或空字串者不比對', async function () {
+        for (let [label, v] of [['num', 5], ['blank', '  '], ['nul', 'ZZMARKER\0'], ['obj', {}], ['false', false]]) {
+            //規則: 決定是否比對與比對之對象, 給了而無效即拒(不得靜默不比對)
+            await rejects({ fpBase: v }, `invalid opt.fpBase: ${mPath}`, `fpBase ${label}`)
+        }
+        await rejects(getterOf('fpBase'), `invalid opt.fpBase: ${mPath}`, 'fpBase getter')
+        for (let [label, v] of [['num', 5], ['str', 'ZZMARKER'], ['arr', []], ['false', false], ['fun', () => {}], ['inst', new Inst()], ['revoked', revoked()]]) {
+            await rejects({ diff: v }, 'invalid opt.diff: must be a readable object', `diff ${label}`)
+        }
+        await rejects(getterOf('diff'), 'invalid opt.diff: must be a readable object', 'diff getter')
+        for (let key of ['keyOf', 'skip']) {
+            for (let [label, v] of [['str', 'ZZMARKER'], ['num', 5], ['false', false]]) {
+                //規則: keyOf、skip 決定比對之口徑, 給了而非函數即拒(於擷取之前, 不待寫檔後才發現)
+                await rejects({ diff: { [key]: v } }, `invalid opt.diff.${key}: must be a function`, `diff.${key} ${label}`)
+            }
+            await rejects({ diff: getterOf(key) }, `invalid opt.diff.${key}: must be a function`, `diff.${key} getter`)
+        }
+
+        let fpBase = path.join(fd, 'base.json')
+        fs.writeFileSync(fpBase, JSON.stringify({ reqs: [{ stage: 'S1_1', path: '/a' }, { stage: 'S1_1', path: '/poll' }] }), 'utf8')
+        for (let v of ['', undefined, null, path.join(fd, 'none.json')]) {
+            //規則: 未給、空字串或檔案不存在(首次擷取)者不比對
+            assert.equal((await run({ fpBase: v }, [`${U}/a`])).r.diff, null, String(v))
+        }
+        for (let v of [undefined, null, {}, { keyOf: null, skip: undefined }]) {
+            //規則: diff 與其各鍵未給取預設(以 path 比對, 皆比對)
+            assert.deepStrictEqual((await run({ fpBase, diff: v }, [`${U}/a`])).r.diff, { nBase: 2, nNow: 1, added: [], removed: ['S1 | /poll'] }, JSON.stringify(v))
+        }
+        let d = await run({ fpBase, diff: { keyOf: (q) => `k${q.path}`, skip: (q) => q.path === '/poll' } }, [`${U}/b`])
+        assert.deepStrictEqual(d.r.diff, { nBase: 1, nNow: 1, added: ['S1 | k/b'], removed: ['S1 | k/a'] })
+    })
+
+    it('headless、browserChannel、executablePath: 無效或讀取拋錯即拒(不改啟動其他瀏覽器); 給 launchBrowser 者不讀', async function () {
+        for (let [label, v] of [['str', 'false'], ['zero', 0], ['obj', {}]]) {
+            //規則: 決定啟動何種瀏覽器, 給了而無效即拒(w-playwright 視無效值為未給而改用預設)
+            await rejects({ headless: v }, 'invalid opt.headless: must be a boolean', `headless ${label}`, false)
+        }
+        await rejects(getterOf('headless'), 'invalid opt.headless: must be a boolean', 'headless getter', false)
+        for (let [label, v] of [['num', 5], ['str', 'ZZMARKER'], ['blank', ' '], ['case', 'MsEdge'], ['false', false], ['arr', ['msedge']]]) {
+            await rejects({ browserChannel: v }, mChannel, `channel ${label}`, false)
+        }
+        await rejects(getterOf('browserChannel'), mChannel, 'channel getter', false)
+        for (let [label, v] of [['num', 5], ['blank', '  '], ['nul', 'ZZMARKER\0'], ['false', false]]) {
+            await rejects({ executablePath: v }, `invalid opt.executablePath: ${mPath}`, `exe ${label}`, false)
+        }
+        await rejects(getterOf('executablePath'), `invalid opt.executablePath: ${mPath}`, 'exe getter', false)
+
+        //規則: 給了 launchBrowser 則不使用(亦不讀)此三鍵
+        let o = {}
+        for (let k of ['headless', 'browserChannel', 'executablePath']) getterOf(k, o)
+        assert.equal((await run(o)).r.nReqs, 0)
+
+        //規則: 未給(undefined、null)或空字串者取預設: 無頭、不指定通道與執行檔
+        for (let v of [undefined, null]) {
+            let seen = []
+            let restore = wpw.setBrowserTypeForTest({
+                launch: async (x) => {
+                    seen.push(x)
+                    return fakeBrowser().browser
+                },
+            })
+            try {
+                await captureConsole(() => capture(path.join(fd, `dft${++seq}.json`), { url: U, steps: [], headless: v, browserChannel: v ?? '', executablePath: v === null ? '' : v }))
+            }
+            finally {
+                restore()
+            }
+            assert.deepStrictEqual(seen.map((x) => [x.headless, x.channel, x.executablePath]), [[true, undefined, undefined]], String(v))
+        }
+    })
+
+    it('diffCapture: opt 非一般物件、keyOf 或 skip 無效即拒, 未給取預設', function () {
+        let base = [{ stage: 'S1', path: '/a' }]
+        for (let [label, v] of [['num', 5], ['arr', []], ['inst', new Inst()], ['revoked', revoked()]]) {
+            //規則: 比對之口徑無效即拒, 不改用預設
+            assert.throws(() => diffCapture(base, base, v), { message: 'invalid opt: must be a readable object' }, label)
+        }
+        for (let key of ['keyOf', 'skip']) {
+            for (let o of [{ [key]: 'ZZMARKER' }, { [key]: false }, getterOf(key)]) {
+                assert.throws(() => diffCapture(base, base, o), { message: `invalid opt.${key}: must be a function` }, key)
+            }
+        }
+        for (let v of [undefined, null, {}, { keyOf: null, skip: undefined }]) {
+            assert.deepStrictEqual(diffCapture(base, [{ stage: 'S1', path: '/b' }], v), { nBase: 1, nNow: 1, added: ['S1 | /b'], removed: ['S1 | /a'] })
+        }
+    })
+
+})
+
+
+describe('capture: 瀏覽器介面之錯誤(固定文字加錯誤碼, 原始錯誤保留於 cause)', function () {
+    this.timeout(30000)
+
+    let fd = path.resolve('./test/_tmp/capture_err')
+    let U = 'http://127.0.0.1:8099'
+
+    before(function () {
+        fs.rmSync(fd, { recursive: true, force: true })
+        fs.mkdirSync(fd, { recursive: true })
+    })
+
+    after(function () {
+        fs.rmSync(fd, { recursive: true, force: true })
+        assert.ok(!fs.existsSync(fd))
+    })
+
+    //native, 訊息含本機路徑之原生錯誤
+    let native = (props = {}) => Object.assign(new Error('browser failed at C:\\ZZMARKER\\chrome.exe --user-data-dir=C:\\ZZMARKER'), props)
+
+    //fakes, 假瀏覽器, over 改寫 page、context、browser 之介面
+    let fakes = (over = {}) => {
+        let page = Object.assign(new EventEmitter(), { exposeFunction: async () => {}, addInitScript: async () => {}, waitForTimeout: async () => {} }, over.page)
+        let context = { newPage: async () => page, ...over.context }
+        let st = { closed: 0 }
+        let browser = {
+            newContext: async () => context,
+            close: async () => {
+                st.closed++
+            },
+            ...over.browser,
+        }
+        return { browser, page, st }
+    }
+
+    let fail = (err) => async () => {
+        throw err
+    }
+
+    //errOf, 執行一次並回傳拒絕之錯誤; 斷言未寫結果、主控台不帶原文
+    let errOf = async (opt) => {
+        let fpOut = path.join(fd, 'out.json')
+        let err = null
+        let con = await captureConsole(async () => {
+            err = await capture(fpOut, { url: U, steps: [], ...opt }).then(() => null, (e) => e)
+        })
+        assert.ok(err)
+        assert.ok(!fs.existsSync(fpOut))
+        assert.ok(!`${con.out}${con.err}`.includes('ZZMARKER'))
+        return err
+    }
+
+    it('啟動瀏覽器失敗(預設啟動點): 帶 w-playwright 之 code, cause 為其原錯誤; 注入之 launchBrowser 自拋者原樣', async function () {
+        let restore = wpw.setBrowserTypeForTest({ launch: fail(native()) })
+        let err
+        try {
+            err = await errOf({})
+        }
+        finally {
+            restore()
+        }
+        //規則: 啟動失敗之訊息為固定文字加錯誤碼, 不印可能含本機路徑之原文; 原始錯誤以 cause 保留
+        assert.equal(err.message, '啟動瀏覽器失敗(E_LAUNCH)')
+        assert.equal(err.code, 'E_LAUNCH')
+        assert.ok(err.cause instanceof Error)
+        assert.equal(err.cause.code, 'E_LAUNCH')
+
+        restore = wpw.setBrowserTypeForTest({ launch: fail(new Error('browserType.launch: Executable doesn\'t exist at C:\\ZZMARKER\\chrome-headless-shell.exe')) })
+        try {
+            err = await errOf({})
+        }
+        finally {
+            restore()
+        }
+        //規則: 受管瀏覽器缺檔者另附安裝之方法
+        assert.equal(err.message, '啟動瀏覽器失敗(E_BROWSER_MISSING): 未安裝受管瀏覽器, 請先執行 await wpw.ensureChromium()')
+        assert.equal(err.code, 'E_BROWSER_MISSING')
+
+        let own = new Error('使用方自拋')
+        //規則: 使用方注入之函數自拋之錯誤原樣拋出
+        assert.equal(await errOf({ launchBrowser: fail(own) }), own)
+    })
+
+    it('準備瀏覽器頁面、等待步驟完成、關閉瀏覽器之失敗: 固定文字加錯誤碼, cause 為原錯誤, 並關閉瀏覽器', async function () {
+        let cases = [
+            ['準備瀏覽器頁面', (e) => ({ browser: { newContext: fail(e) } })],
+            ['準備瀏覽器頁面', (e) => ({ context: { newPage: fail(e) } })],
+            ['準備瀏覽器頁面', (e) => ({ page: { exposeFunction: fail(e) } })],
+            ['準備瀏覽器頁面', (e) => ({ page: { addInitScript: fail(e) } })],
+            ['等待步驟完成', (e) => ({ page: { waitForTimeout: fail(e) } })],
+            ['關閉瀏覽器', (e) => ({ browser: { close: fail(e) } })],
+        ]
+        for (let [i, [what, over]] of cases.entries()) {
+            for (let [props, why] of [[{}, '未知原因'], [{ code: 'ECONNRESET' }, 'ECONNRESET']]) {
+                let e0 = native(props)
+                let f = fakes(over(e0))
+                let err = await errOf({ launchBrowser: async () => f.browser, steps: [{ waitMs: 1 }] })
+                //規則: 瀏覽器介面之錯誤為「<動作>失敗(<錯誤碼, 無則未知原因>)」, 原始錯誤保留於 cause, 錯誤碼保留於 code
+                assert.equal(err.message, `${what}失敗(${why})`, `${i}`)
+                assert.equal(err.cause, e0, `${i}`)
+                assert.equal(err.code, props.code, `${i}`)
+                assert.equal('code' in err, !!props.code, `${i}`)
+                //規則: 失敗時仍關閉瀏覽器
+                if (what !== '關閉瀏覽器') assert.equal(f.st.closed, 1, `${i}`)
+            }
+        }
+    })
+
+    it('處理請求完成事件之失敗: 瀏覽器介面者以固定文字包裝; classify、maskUrl 自拋者原樣', async function () {
+        let good = () => ({
+            url: () => `${U}/a`,
+            resourceType: () => 'xhr',
+            response: async () => ({ status: () => 200, body: async () => Buffer.from('ok'), headers: () => ({}) }),
+            headers: () => ({}),
+            postDataBuffer: () => null,
+            timing: () => ({ responseEnd: 5, requestStart: 1 }),
+            method: () => 'GET',
+        })
+        let withReq = async (over, opt = {}) => {
+            let f = fakes()
+            let err = await errOf({ launchBrowser: async () => f.browser, steps: [{ run: () => f.page.emit('requestfinished', { ...good(), ...over }) }], ...opt })
+            assert.equal(f.st.closed, 1)
+            return err
+        }
+        for (let key of ['url', 'resourceType', 'response', 'headers', 'postDataBuffer', 'timing', 'method']) {
+            let e0 = native()
+            let err = await withReq({
+                [key]: () => {
+                    throw e0
+                },
+            })
+            //規則: 事件處理中瀏覽器介面之錯誤不印原文, 以 cause 保留
+            assert.equal(err.message, '處理請求完成事件失敗(未知原因)', key)
+            assert.equal(err.cause, e0, key)
+        }
+        let e1 = native()
+        let err1 = await withReq({
+            response: async () => ({
+                status: () => {
+                    throw e1
+                },
+                body: async () => Buffer.from('ok'),
+                headers: () => ({}),
+            }),
+        })
+        assert.deepStrictEqual([err1.message, err1.cause], ['處理請求完成事件失敗(未知原因)', e1])
+        for (let key of ['classify', 'maskUrl']) {
+            let own = new Error(`使用方自拋 ${key}`)
+            //規則: 使用方注入之函數自拋之錯誤原樣拋出
+            assert.equal(await withReq({}, {
+                [key]: () => {
+                    throw own
+                },
+            }), own, key)
+        }
     })
 
 })

@@ -96,7 +96,7 @@ describe('report: 輔助函數', function () {
 
     it('cpuOf: 查詢監聽行程失敗({error})者不計, 不得得到 NaN', function () {
         let ok = L.sys.procBefore.api
-        let er = { error: 'port[8000] listener query failed: powershell timeout[10000ms]' }
+        let er = { error: '監聽查詢失敗(netstat none, powershell timeout)' }
         //規則: 前後任一次為查詢監聽行程失敗(error)者不計(兩次皆失敗時前後PID同為undefined, 仍不得算出NaN)
         assert.equal(cpuOf({ sec: 100, procBefore: { api: er }, procAfter: { api: er } }, 'api'), null)
         assert.equal(cpuOf({ sec: 100, procBefore: { api: er }, procAfter: { api: ok } }, 'api'), null)
@@ -218,7 +218,7 @@ describe('report: buildReport', function () {
 describe('report: 查詢監聽行程失敗', function () {
 
     let fd = path.resolve('./test/_tmp/report-procerr')
-    let msg = 'port[8000] listener query failed: netstat none(not trusted alone), powershell timeout[10000ms]'
+    let msg = '監聽查詢失敗(netstat none, powershell timeout)'
 
     before(function () {
         fs.rmSync(fd, { recursive: true, force: true })
@@ -470,6 +470,48 @@ describe('report: 讀檔訊息與 meta 損毀', function () {
         assert.equal(err.message, '無法讀取 fpIn 指定之結果: ENOENT')
     })
 
+    it('列舉結果資料夾失敗: 固定訊息加錯誤碼, 不帶路徑', function () {
+        let dir = path.join(fd, 'ZZMARKER-noread')
+        fs.mkdirSync(dir)
+        let orig = fs.readdirSync
+        let err = null
+        fs.readdirSync = (p, ...args) => {
+            if (p === dir) {
+                throw Object.assign(new Error(`EPERM: operation not permitted, scandir '${p}'`), { code: 'EPERM' })
+            }
+            return orig(p, ...args)
+        }
+        try {
+            buildReport(dir)
+        }
+        catch (e) {
+            err = e
+        }
+        finally {
+            fs.readdirSync = orig
+        }
+        //規則: Node 原生錯誤之訊息(含路徑)改以固定詞彙加錯誤碼呈現(dspec V20)
+        assert.ok(err, 'should throw')
+        assert.equal(err.code, 'EPERM')
+        assert.equal(err.message, '無法讀取 fpIn 指定之結果: EPERM')
+        //無錯誤碼者用固定詞「讀取失敗」, 不帶 code
+        fs.readdirSync = (p, ...args) => {
+            if (p === dir) throw new Error(`boom ${p}`)
+            return orig(p, ...args)
+        }
+        try {
+            buildReport(dir)
+        }
+        catch (e) {
+            err = e
+        }
+        finally {
+            fs.readdirSync = orig
+        }
+        assert.equal(err.message, '無法讀取 fpIn 指定之結果: 讀取失敗')
+        assert.equal(err.code, undefined)
+    })
+
     it('k6.log: 不存在回 null; 項目存在而讀不到(為資料夾)拋固定訊息加錯誤碼, 不帶路徑, 不當成不存在', function () {
         //規則: 無檔案則回傳 null(不拋錯)
         assert.equal(failStat(path.join(fd, 'no-such.log')), null)
@@ -544,6 +586,36 @@ describe('report: 讀檔訊息與 meta 損毀', function () {
         finally {
             fs.writeFileSync(fpMeta, orig)
         }
+    })
+
+})
+
+
+describe('report: 彙總內容非物件', function () {
+
+    let fd = path.resolve('./test/_tmp/report_shape')
+
+    before(function () {
+        fs.rmSync(fd, { recursive: true, force: true })
+        fs.mkdirSync(path.join(fd, 'vus001'), { recursive: true })
+    })
+
+    after(function () {
+        fs.rmSync(fd, { recursive: true, force: true })
+        assert.ok(!fs.existsSync(fd))
+    })
+
+    it('summary.json 內容為陣列、null、字串、數值或損毀者: 視為無有效彙總', function () {
+        let fp = path.join(fd, 'vus001', 'summary.json')
+        for (let text of ['[]', '[{"metrics":{}}]', 'null', '"x"', '5', '{ "metrics": ', '']) {
+            fs.writeFileSync(fp, text, 'utf8')
+            //規則: 彙總須為一般物件, 否則該級視為無彙總(loadLevel 回 null)
+            assert.strictEqual(loadLevel(path.join(fd, 'vus001')), null, text)
+            //規則: 無有效彙總之級於報告列出並指向 k6.log
+            assert.match(buildReport(fd), /1人 無有效之彙總/, text)
+        }
+        fs.writeFileSync(fp, '{"metrics":{}}', 'utf8')
+        assert.notStrictEqual(loadLevel(path.join(fd, 'vus001')), null)
     })
 
 })

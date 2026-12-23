@@ -72,12 +72,12 @@ describe('WScanStress: 參數檢查', function () {
 
     it('未給情境: 拋錯', async function () {
         //規則: 須給情境(opt.buildScenario 或 opt.scenario)
-        await assert.rejects(wss(fdChk, {}), /須給情境/)
+        await assert.rejects(wss(fdChk, {}), /invalid opt\.scenario: must be an object when opt\.buildScenario is not given/)
     })
 
     it('固定之情境格式有誤: 於下載 k6 與取 session 前拋錯, 不建立結果資料夾', async function () {
         //規則: 固定之情境先檢查格式(不下載 k6、不取 session)
-        await assert.rejects(wss(fdChk, { scenario: { phases: [{ kind: 'x' }] }, getSessions }), /kind 須為 requests、stay 或 sleep/)
+        await assert.rejects(wss(fdChk, { scenario: { phases: [{ kind: 'x' }] }, getSessions }), { message: 'invalid phases[0].kind: must be one of \'requests\', \'stay\', \'sleep\'' })
         assert.equal(called, false)
         assert.ok(!fs.existsSync(fdChk))
     })
@@ -85,14 +85,14 @@ describe('WScanStress: 參數檢查', function () {
     it('levels 非正整數: 拋錯', async function () {
         let scenario = { phases: [{ kind: 'sleep', sec: 1 }] }
         //規則: levels 須為正整數之非空陣列
-        await assert.rejects(wss(fdChk, { scenario, levels: [] }), /opt\.levels 須為正整數之非空陣列/)
-        await assert.rejects(wss(fdChk, { scenario, levels: [10, 0] }), /opt\.levels 須為正整數之非空陣列/)
-        await assert.rejects(wss(fdChk, { scenario, levels: [1.5] }), /opt\.levels 須為正整數之非空陣列/)
+        await assert.rejects(wss(fdChk, { scenario, levels: [] }), { message: 'invalid opt.levels: must be a non-empty array of positive integers' })
+        await assert.rejects(wss(fdChk, { scenario, levels: [10, 0] }), { message: 'invalid opt.levels[1]: must be a positive integer' })
+        await assert.rejects(wss(fdChk, { scenario, levels: [1.5] }), { message: 'invalid opt.levels[0]: must be a positive integer' })
     })
 
     it('指定之 k6 不存在: 拋錯, 不取 session, 不建立結果資料夾', async function () {
         //規則: 指定之 k6 不存在即拋錯
-        await assert.rejects(wss(fdChk, { scenario: { phases: [{ kind: 'sleep', sec: 1 }] }, getSessions, k6Path: path.join(fd, 'none.exe') }), /指定之 k6 不存在/)
+        await assert.rejects(wss(fdChk, { scenario: { phases: [{ kind: 'sleep', sec: 1 }] }, getSessions, k6Path: path.join(fd, 'none.exe') }), /^Error: invalid opt\.k6Path: must be an existing file$/)
         assert.equal(called, false)
         assert.ok(!fs.existsSync(fdChk))
     })
@@ -127,18 +127,18 @@ describe('WScanStress: 參數檢查', function () {
             [{ procPorts: { api: 'x' } }, /opt\.procPorts\.api/],
             [{ procPorts: { api: 70000 } }, /opt\.procPorts\.api/],
             //規則: getSessions、releaseSessions、buildScenario 給了則須為函數
-            [{ getSessions: [] }, /opt\.getSessions 須為函數/],
-            [{ releaseSessions: 1 }, /opt\.releaseSessions 須為函數/],
-            [{ buildScenario: {} }, /opt\.buildScenario 須為函數/],
+            [{ getSessions: [] }, /invalid opt\.getSessions: must be a function/],
+            [{ releaseSessions: 1 }, /invalid opt\.releaseSessions: must be a function/],
+            [{ buildScenario: {} }, /invalid opt\.buildScenario: must be a function/],
             //規則: label 不含路徑分隔與檔名禁用字元
             [{ label: 'a/b' }, /opt\.label/],
             [{ label: 'a:b' }, /opt\.label/],
             //規則: levels 須為陣列且不得重複
-            [{ levels: 10 }, /opt\.levels 須為正整數之非空陣列/],
-            [{ levels: [10, 10] }, /opt\.levels 不得重複/],
+            [{ levels: 10 }, /invalid opt\.levels: must be a non-empty array of positive integers/],
+            [{ levels: [10, 10] }, /invalid opt\.levels\[1\]: must not duplicate an earlier level/],
             //規則: 空字串不當成未給; label 不得過長; fpPending 給了而無效(非字串、空字串、純空白、含 NUL)即拒
             [{ ramp: '' }, /opt\.ramp/],
-            [{ label: 'x'.repeat(101) }, /opt\.label 不得超過 100 字元/],
+            [{ label: 'x'.repeat(101) }, /invalid opt\.label: must be at most 100 characters/],
             [{ fpPending: 5 }, /invalid opt\.fpPending: must be a non-empty string/],
             [{ fpPending: '' }, /invalid opt\.fpPending: must be a non-empty string/],
             [{ fpPending: '   ' }, /invalid opt\.fpPending: must be a non-blank string/],
@@ -320,13 +320,13 @@ describe('WScanStress: 實跑', function () {
         //規則: 查詢監聽者失敗者記為{error}(施壓前、後皆是), 不是null(null為無人監聽)
         for (let ph of ['procBefore', 'procAfter']) {
             assert.deepEqual(Object.keys(sys[ph].demo), ['error'], ph)
-            assert.match(sys[ph].demo.error, /port\[8091\] listener query failed/, ph)
+            assert.equal(sys[ph].demo.error, '監聽查詢失敗(netstat error, powershell error)', ph)
         }
         //規則: 失敗記於日誌(日誌行之「(該行程之資源不記錄)」為其獨有字樣; 報告全文亦會印出, 其字樣為「(資源欄為 -)」, 不得混為一談)
-        assert.ok(logs.some((s) => s.includes('施壓前查詢監聽行程失敗(該行程之資源不記錄) demo: port[8091] listener query failed')), logs.join('\n'))
-        assert.ok(logs.some((s) => s.includes('施壓後查詢監聽行程失敗(該行程之資源不記錄) demo: port[8091] listener query failed')), logs.join('\n'))
+        assert.ok(logs.some((s) => s.includes('施壓前查詢監聽行程失敗(該行程之資源不記錄) demo: 監聽查詢失敗(netstat error, powershell error)')), logs.join('\n'))
+        assert.ok(logs.some((s) => s.includes('施壓後查詢監聽行程失敗(該行程之資源不記錄) demo: 監聽查詢失敗(netstat error, powershell error)')), logs.join('\n'))
         //規則: 失敗列於報告, 該行程之資源欄為-
-        assert.ok(r.report.includes('施壓前查詢監聽行程失敗(資源欄為 -) demo: port[8091] listener query failed'), r.report)
+        assert.ok(r.report.includes('施壓前查詢監聽行程失敗(資源欄為 -) demo: 監聽查詢失敗(netstat error, powershell error)'), r.report)
         assert.ok(r.report.includes('各行程CPU(單核%): demo -'), r.report)
         assert.ok(!/NaN/.test(r.report), r.report)
     })
@@ -396,7 +396,7 @@ describe('WScanStress: 實跑', function () {
             quiet: true,
         }).then(() => null, (e) => e)
         assert.ok(err, '應拋錯')
-        assert.match(err.message, /kind 須為 requests、stay 或 sleep/)
+        assert.equal(err.message, 'invalid phases[0].kind: must be one of \'requests\', \'stay\', \'sleep\'')
         //規則: 取得 session 後任何失敗皆釋放 session
         assert.equal(logins, 1)
         assert.equal(demo.tokens.size, 0)
@@ -537,7 +537,7 @@ describe('WScanStress: 實跑', function () {
     })
 
     it('getSessions 回傳空陣列或非物件之元素: 拋錯, 並移除預先建立之空結果資料夾', async function () {
-        for (let [v, re, label] of [[[], /opt\.getSessions 須回傳非空陣列/, 'empty'], [[null], /opt\.getSessions 須回傳 session 物件之陣列/, 'nullitem'], [['abc'], /須回傳 session 物件之陣列/, 'stritem']]) {
+        for (let [v, re, label] of [[[], /invalid opt\.getSessions: must return a non-empty array/, 'empty'], [[null], /invalid opt\.getSessions: must return an array of plain objects/, 'nullitem'], [['abc'], /invalid opt\.getSessions: must return an array of plain objects/, 'stritem']]) {
             await assert.rejects(wss(fdOut, {
                 //規則: getSessions 須回傳非空之 session 物件陣列
                 getSessions: async () => v,

@@ -2,10 +2,10 @@
 // unit: 情境之檢查、摘要與 session 之遮蔽(src/scenario.mjs)
 //
 // 對應規則(src/scenario.mjs 之說明, src/k6Scenario.js 之情境格式, README 之〈情境〉〈session 與遮蔽〉):
-//   情境須為物件且有非空之 phases; kind 只能為 requests、stay、sleep; requests 須有非空之 steps(每步為請求之陣列);
+//   情境為一般物件且有非空之 phases; kind 只能為 requests、stay、sleep; requests 須有非空之 steps(每步為請求之陣列);
 //   stay 須有正整數之 sec 與 ticks(every 為正整數、reqs 為請求之陣列); sleep 須有非負數之 sec; 請求之 name 為英數字、底線、點、冒號或連字號(不得為 __proto__), 須有 url;
 //   body.ref 須在 bodies、body.refPerVu 須在 bodiesPerVu(自有鍵); bodies、bodiesPerVu 之內容為合法之標準 base64 字串, bodiesPerVu 之各項為非空陣列;
-//   timer 為英數字與底線且不以數字開頭, 不得與 k6 內建指標或 app_errors 同名、不得以 _ok 結尾;
+//   timer 為英數字與底線且不以數字開頭, 不可與 k6 內建指標或 app_errors 同名、不可以 _ok 結尾;
 //   method、headers、body、check(含 equals 必須給且可序列化)之型別須能被 k6 腳本使用(其格式在施壓前即檢查, 不待 k6 執行期才失敗); 稀疏陣列之空位視為未給
 //   摘要: 各階段之種類、名稱、計時與請求數, 全部分組名稱(依出現順序不重複)與計時名稱
 //   遮蔽: session 中字串且長度 8 以上之值改為 <鍵>, 值相同者只取一次, 長者先遮蔽; maskDeep 先遮蔽再序列化(含跳脫字元之值亦遮蔽); maskFile 原地遮蔽檔案
@@ -35,87 +35,90 @@ describe('scenario: validateScenario', function () {
         }
         //規則: 合格者回傳原情境物件
         assert.equal(validateScenario(sc), sc)
+        //規則: check.status 為非空之整數陣列, 只列一個狀態碼者亦可(README〈情境〉)
+        let sc1 = { phases: [{ kind: 'requests', steps: [[req({ check: { status: [201] } })]] }] }
+        assert.equal(validateScenario(sc1), sc1)
     })
 
     it('非物件或無 phases: 拋錯', function () {
-        //規則: 情境須為物件
-        assert.throws(() => validateScenario(null), /情境須為物件/)
+        //規則: 情境為一般物件
+        assert.throws(() => validateScenario(null), { message: 'invalid scenario: must be an object' })
         //規則: 須有 phases(非空陣列)
-        assert.throws(() => validateScenario({}), /須有 phases/)
-        assert.throws(() => validateScenario({ phases: [] }), /須有 phases/)
+        assert.throws(() => validateScenario({}), { message: 'invalid phases: must be a non-empty array' })
+        assert.throws(() => validateScenario({ phases: [] }), { message: 'invalid phases: must be a non-empty array' })
     })
 
     it('kind 不明: 拋錯並指出位置', function () {
         //規則: kind 只能為 requests、stay、sleep
-        assert.throws(() => validateScenario({ phases: [{ kind: 'x' }] }), /phases\[0\]: kind 須為 requests、stay 或 sleep/)
+        assert.throws(() => validateScenario({ phases: [{ kind: 'x' }] }), { message: 'invalid phases[0].kind: must be one of \'requests\', \'stay\', \'sleep\'' })
     })
 
     it('requests 之 steps 為空或非請求陣列: 拋錯', function () {
         //規則: requests 須有非空之 steps
-        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [] }] }), /requests 須有 steps/)
+        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [] }] }), { message: 'invalid phases[0].steps: must be a non-empty array' })
         //規則: 每步為請求之陣列
-        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [req()] }] }), /steps\[0\] 須為請求之陣列/)
+        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [req()] }] }), { message: 'invalid phases[0].steps[0]: must be an array of requests' })
     })
 
     it('請求之 name 含不允許之字元或缺 url: 拋錯', function () {
         //規則: name 為英數字、底線、點、冒號或連字號
-        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [[req({ name: 'a b' })]] }] }), /name 須為英數字/)
-        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [[req({ name: '' })]] }] }), /name 須為英數字/)
+        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [[req({ name: 'a b' })]] }] }), { message: 'invalid phases[0].steps[0][0].name: must be a non-empty string of letters, digits, underscores, dots, colons or hyphens other than \'__proto__\'' })
+        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [[req({ name: '' })]] }] }), { message: 'invalid phases[0].steps[0][0].name: must be a non-empty string of letters, digits, underscores, dots, colons or hyphens other than \'__proto__\'' })
         //規則: 須有 url
-        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [[req({ url: '' })]] }] }), /須有 url/)
+        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [[req({ url: '' })]] }] }), { message: 'invalid phases[0].steps[0][0].url: must be a non-empty string' })
     })
 
     it('body 之 ref、refPerVu 不存在: 拋錯', function () {
         //規則: body.ref 須在 bodies
-        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [[req({ body: { ref: 'none' } })]] }] }), /body\.ref 不在 bodies:none/)
+        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [[req({ body: { ref: 'none' } })]] }] }), { message: 'invalid phases[0].steps[0][0].body.ref: must be a key of bodies' })
         //規則: body.refPerVu 須在 bodiesPerVu
-        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [[req({ body: { refPerVu: 'none' } })]] }] }), /body\.refPerVu 不在 bodiesPerVu:none/)
+        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [[req({ body: { refPerVu: 'none' } })]] }] }), { message: 'invalid phases[0].steps[0][0].body.refPerVu: must be a key of bodiesPerVu' })
     })
 
     it('bodiesPerVu 之項為空陣列: 拋錯', function () {
         //規則: bodiesPerVu 之各項為非空陣列
-        assert.throws(() => validateScenario({ bodiesPerVu: { p: [] }, phases: [{ kind: 'sleep', sec: 1 }] }), /bodiesPerVu\.p 須為非空陣列/)
+        assert.throws(() => validateScenario({ bodiesPerVu: { p: [] }, phases: [{ kind: 'sleep', sec: 1 }] }), { message: 'invalid bodiesPerVu.p: must be a non-empty array' })
     })
 
     it('timer 不合格: 拋錯', function () {
         //規則: timer 為英數字與底線且不以數字開頭
-        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', timer: '1a', steps: [[req()]] }] }), /timer 須為英數字與底線/)
-        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', timer: 'a-b', steps: [[req()]] }] }), /timer 須為英數字與底線/)
+        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', timer: '1a', steps: [[req()]] }] }), { message: 'invalid phases[0].timer: must be a string of letters, digits or underscores not starting with a digit' })
+        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', timer: 'a-b', steps: [[req()]] }] }), { message: 'invalid phases[0].timer: must be a string of letters, digits or underscores not starting with a digit' })
     })
 
     it('stay 缺 sec、ticks 或 every 非正數: 拋錯', function () {
         //規則: stay 須有正數之 sec
-        assert.throws(() => validateScenario({ phases: [{ kind: 'stay', sec: 0, ticks: [] }] }), /stay 須有 sec/)
-        //規則: stay 須有 ticks
-        assert.throws(() => validateScenario({ phases: [{ kind: 'stay', sec: 2 }] }), /stay 須有 ticks/)
+        assert.throws(() => validateScenario({ phases: [{ kind: 'stay', sec: 0, ticks: [] }] }), { message: 'invalid phases[0].sec: must be a positive integer (seconds)' })
+        //規則: stay 之 ticks 為陣列
+        assert.throws(() => validateScenario({ phases: [{ kind: 'stay', sec: 2 }] }), { message: 'invalid phases[0].ticks: must be an array' })
         //規則: every 為正數
-        assert.throws(() => validateScenario({ phases: [{ kind: 'stay', sec: 2, ticks: [{ every: 0, reqs: [] }] }] }), /every 須為正整數/)
+        assert.throws(() => validateScenario({ phases: [{ kind: 'stay', sec: 2, ticks: [{ every: 0, reqs: [] }] }] }), { message: 'invalid phases[0].ticks[0].every: must be a positive integer (seconds)' })
         //規則: sec、every 須為正整數(k6 腳本逐秒執行, 小數之 sec 會被截斷、小數之 every 無法整除)
-        assert.throws(() => validateScenario({ phases: [{ kind: 'stay', sec: 2.5, ticks: [] }] }), /stay 須有 sec/)
-        assert.throws(() => validateScenario({ phases: [{ kind: 'stay', sec: '4', ticks: [] }] }), /stay 須有 sec/)
-        assert.throws(() => validateScenario({ phases: [{ kind: 'stay', sec: 2, ticks: [{ every: 0.5, reqs: [] }] }] }), /every 須為正整數/)
-        //規則: ticks 之 reqs 須為請求之陣列(不得到 k6 執行時才以執行期例外出現)
-        assert.throws(() => validateScenario({ phases: [{ kind: 'stay', sec: 2, ticks: [{ every: 1 }] }] }), /ticks\[0\]: reqs 須為請求之陣列/)
-        assert.throws(() => validateScenario({ phases: [{ kind: 'stay', sec: 2, ticks: [null] }] }), /ticks\[0\] 須為物件/)
+        assert.throws(() => validateScenario({ phases: [{ kind: 'stay', sec: 2.5, ticks: [] }] }), { message: 'invalid phases[0].sec: must be a positive integer (seconds)' })
+        assert.throws(() => validateScenario({ phases: [{ kind: 'stay', sec: '4', ticks: [] }] }), { message: 'invalid phases[0].sec: must be a positive integer (seconds)' })
+        assert.throws(() => validateScenario({ phases: [{ kind: 'stay', sec: 2, ticks: [{ every: 0.5, reqs: [] }] }] }), { message: 'invalid phases[0].ticks[0].every: must be a positive integer (seconds)' })
+        //規則: ticks 之 reqs 為請求之陣列(不得到 k6 執行時才以執行期例外出現)
+        assert.throws(() => validateScenario({ phases: [{ kind: 'stay', sec: 2, ticks: [{ every: 1 }] }] }), { message: 'invalid phases[0].ticks[0].reqs: must be an array of requests' })
+        assert.throws(() => validateScenario({ phases: [{ kind: 'stay', sec: 2, ticks: [null] }] }), { message: 'invalid phases[0].ticks[0]: must be an object' })
     })
 
     it('sleep 之 sec 為負數、階段非物件: 拋錯', function () {
         //規則: sleep 須有非負數之 sec
-        assert.throws(() => validateScenario({ phases: [{ kind: 'sleep', sec: -1 }] }), /sleep 須有 sec/)
-        assert.throws(() => validateScenario({ phases: [{ kind: 'sleep' }] }), /sleep 須有 sec/)
+        assert.throws(() => validateScenario({ phases: [{ kind: 'sleep', sec: -1 }] }), { message: 'invalid phases[0].sec: must be a non-negative number (seconds)' })
+        assert.throws(() => validateScenario({ phases: [{ kind: 'sleep' }] }), { message: 'invalid phases[0].sec: must be a non-negative number (seconds)' })
         //規則: 階段須為物件
-        assert.throws(() => validateScenario({ phases: [null] }), /phases\[0\] 須為物件/)
+        assert.throws(() => validateScenario({ phases: [null] }), { message: 'invalid phases[0]: must be an object' })
     })
 
     it('bodies、bodiesPerVu 之內容須為 base64 字串', function () {
         //規則: bodies 之各項為 base64 字串(k6 以 b64decode 解碼, 非字串者於 k6 初始化時才失敗)
-        assert.throws(() => validateScenario({ bodies: { b: 123 }, phases: [{ kind: 'sleep', sec: 1 }] }), /bodies\.b 須為 base64 字串/)
+        assert.throws(() => validateScenario({ bodies: { b: 123 }, phases: [{ kind: 'sleep', sec: 1 }] }), { message: 'invalid bodies.b: must be a base64 string (standard alphabet with = padding)' })
         //規則: bodiesPerVu 之各項為 base64 字串
-        assert.throws(() => validateScenario({ bodiesPerVu: { p: ['AQ==', 5] }, phases: [{ kind: 'sleep', sec: 1 }] }), /bodiesPerVu\.p\[1\] 須為 base64 字串/)
+        assert.throws(() => validateScenario({ bodiesPerVu: { p: ['AQ==', 5] }, phases: [{ kind: 'sleep', sec: 1 }] }), { message: 'invalid bodiesPerVu.p[1]: must be a base64 string (standard alphabet with = padding)' })
         //規則: 須為標準編碼且含補齊(k6 之 b64decode 'std'), 非法字元、缺補齊、URL-safe 字元者拒收; 空字串可
         for (let v of ['AQI', 'A', 'AQ=', 'AQ==AQ==', 'A-_B', '中文', 'AQ ==']) {
-            assert.throws(() => validateScenario({ bodies: { b: v }, phases: [{ kind: 'sleep', sec: 1 }] }), /bodies\.b 須為 base64 字串/, v)
-            assert.throws(() => validateScenario({ bodiesPerVu: { p: [v] }, phases: [{ kind: 'sleep', sec: 1 }] }), /bodiesPerVu\.p\[0\] 須為 base64 字串/, v)
+            assert.throws(() => validateScenario({ bodies: { b: v }, phases: [{ kind: 'sleep', sec: 1 }] }), { message: 'invalid bodies.b: must be a base64 string (standard alphabet with = padding)' }, v)
+            assert.throws(() => validateScenario({ bodiesPerVu: { p: [v] }, phases: [{ kind: 'sleep', sec: 1 }] }), { message: 'invalid bodiesPerVu.p[0]: must be a base64 string (standard alphabet with = padding)' }, v)
         }
         for (let v of ['', 'AQID', 'AQ==', 'AQI=', Buffer.from('示範之二進位本體').toString('base64')]) {
             validateScenario({ bodies: { b: v }, bodiesPerVu: { p: [v] }, phases: [{ kind: 'sleep', sec: 1 }] })
@@ -178,70 +181,71 @@ describe('scenario: validateScenario', function () {
 
     it('階段之 name 須為字串', function () {
         //規則: name 作為 k6 之 group 名稱, 須為字串
-        assert.throws(() => validateScenario({ phases: [{ kind: 'sleep', sec: 1, name: 5 }] }), /phases\[0\]: name 須為字串/)
+        assert.throws(() => validateScenario({ phases: [{ kind: 'sleep', sec: 1, name: 5 }] }), { message: 'invalid phases[0].name: must be a string' })
         validateScenario({ phases: [{ kind: 'sleep', sec: 1, name: '等待' }] })
     })
 
     it('請求之 method、headers、url、body 型別不合: 拋錯', function () {
         let one = (o) => validateScenario({ phases: [{ kind: 'requests', steps: [[req(o)]] }] })
         //規則: method 為英文字母開頭、僅含英數字、底線與連字號之字串(HTTP 方法為 token, 可含連字號, 如 M-SEARCH)
-        assert.throws(() => one({ method: 1 }), /method 須為英文字母開頭/)
-        assert.throws(() => one({ method: 'GE T' }), /method 須為英文字母開頭/)
-        assert.throws(() => one({ method: '1GET' }), /method 須為英文字母開頭/)
+        assert.throws(() => one({ method: 1 }), { message: 'invalid phases[0].steps[0][0].method: must be a string of letters, digits, underscores or hyphens starting with a letter' })
+        assert.throws(() => one({ method: 'GE T' }), { message: 'invalid phases[0].steps[0][0].method: must be a string of letters, digits, underscores or hyphens starting with a letter' })
+        assert.throws(() => one({ method: '1GET' }), { message: 'invalid phases[0].steps[0][0].method: must be a string of letters, digits, underscores or hyphens starting with a letter' })
         one({ method: 'M-SEARCH' })
         one({ method: 'patch' })
         //規則: headers 為物件
-        assert.throws(() => one({ headers: [] }), /headers 須為物件/)
-        assert.throws(() => one({ headers: 'x' }), /headers 須為物件/)
+        assert.throws(() => one({ headers: [] }), { message: 'invalid phases[0].steps[0][0].headers: must be an object' })
+        assert.throws(() => one({ headers: 'x' }), { message: 'invalid phases[0].steps[0][0].headers: must be an object' })
         //規則: url 為字串
-        assert.throws(() => one({ url: 123 }), /url 須為字串/)
+        assert.throws(() => one({ url: 123 }), { message: 'invalid phases[0].steps[0][0].url: must be a non-empty string' })
         //規則: body 為物件, body.text 為字串
-        assert.throws(() => one({ body: 'x' }), /body 須為物件/)
-        assert.throws(() => one({ body: { text: 5 } }), /body\.text 須為字串/)
-        assert.throws(() => one({ body: [] }), /body 須為物件/)
+        assert.throws(() => one({ body: 'x' }), { message: 'invalid phases[0].steps[0][0].body: must be an object with ref, refPerVu or text' })
+        assert.throws(() => one({ body: { text: 5 } }), { message: 'invalid phases[0].steps[0][0].body.text: must be a string' })
+        assert.throws(() => one({ body: [] }), { message: 'invalid phases[0].steps[0][0].body: must be an object with ref, refPerVu or text' })
         //規則: 合格者不拋錯
         one({ method: 'POST', headers: { a: '{{b}}' }, body: { text: 'x' } })
     })
 
-    it('Map 等非物件者拒收(序列化後成 {} 而靜默遺失), class 實例仍收', function () {
+    it('Map、class 實例等非一般物件者拒收(Map 序列化後成 {} 而靜默遺失)', function () {
         let one = (o) => validateScenario({ phases: [{ kind: 'requests', steps: [[req(o)]] }] })
         //規則: headers、body、check 為物件
-        assert.throws(() => one({ headers: new Map([['a', 'b']]) }), /headers 須為物件/)
-        assert.throws(() => one({ body: new Map() }), /body 須為物件/)
-        assert.throws(() => one({ check: new Set() }), /check 須為物件/)
+        assert.throws(() => one({ headers: new Map([['a', 'b']]) }), { message: 'invalid phases[0].steps[0][0].headers: must be an object' })
+        assert.throws(() => one({ body: new Map() }), { message: 'invalid phases[0].steps[0][0].body: must be an object with ref, refPerVu or text' })
+        assert.throws(() => one({ check: new Set() }), { message: 'invalid phases[0].steps[0][0].check: must be an object' })
         //規則: bodies、bodiesPerVu 為物件
-        assert.throws(() => validateScenario({ bodies: new Map(), phases: [{ kind: 'sleep', sec: 1 }] }), /bodies 須為物件/)
-        assert.throws(() => validateScenario({ bodiesPerVu: new Map(), phases: [{ kind: 'sleep', sec: 1 }] }), /bodiesPerVu 須為物件/)
-        assert.throws(() => validateScenario(new Map([['phases', []]])), /情境須為物件/)
+        assert.throws(() => validateScenario({ bodies: new Map(), phases: [{ kind: 'sleep', sec: 1 }] }), { message: 'invalid bodies: must be an object' })
+        assert.throws(() => validateScenario({ bodiesPerVu: new Map(), phases: [{ kind: 'sleep', sec: 1 }] }), { message: 'invalid bodiesPerVu: must be an object' })
+        assert.throws(() => validateScenario(new Map([['phases', []]])), { message: 'invalid scenario: must be an object' })
         class H {
             constructor() {
                 this.Authorization = 'Bearer {{token}}'
             }
         }
-        one({ headers: new H() })
+        //規則: 物件欄位須為一般物件, class 實例不收
+        assert.throws(() => one({ headers: new H() }), { message: 'invalid phases[0].steps[0][0].headers: must be an object' })
     })
 
     it('請求之 check 型別不合: 拋錯(k6 以 includes、every 等使用之)', function () {
         let one = (check) => validateScenario({ phases: [{ kind: 'requests', steps: [[req({ check })]] }] })
         //規則: check 為物件
-        assert.throws(() => one('x'), /check 須為物件/)
+        assert.throws(() => one('x'), { message: 'invalid phases[0].steps[0][0].check: must be an object' })
         //規則: check.status 為非空之整數陣列
-        assert.throws(() => one({ status: 200 }), /check\.status 須為非空之整數陣列/)
-        assert.throws(() => one({ status: [] }), /check\.status 須為非空之整數陣列/)
-        assert.throws(() => one({ status: ['200'] }), /check\.status 須為非空之整數陣列/)
+        assert.throws(() => one({ status: 200 }), { message: 'invalid phases[0].steps[0][0].check.status: must be a non-empty array of integers' })
+        assert.throws(() => one({ status: [] }), { message: 'invalid phases[0].steps[0][0].check.status: must be a non-empty array of integers' })
+        assert.throws(() => one({ status: ['200'] }), { message: 'invalid phases[0].steps[0][0].check.status: must be a non-empty array of integers' })
         //規則: check.header 為物件且有 name
-        assert.throws(() => one({ header: 'x' }), /check\.header 須為有 name 之物件/)
-        assert.throws(() => one({ header: { equals: 'x' } }), /check\.header 須為有 name 之物件/)
+        assert.throws(() => one({ header: 'x' }), { message: 'invalid phases[0].steps[0][0].check.header: must be an object whose name is a non-empty string' })
+        assert.throws(() => one({ header: { equals: 'x' } }), { message: 'invalid phases[0].steps[0][0].check.header: must be an object whose name is a non-empty string' })
         //規則: check.json 為陣列, 各項有 path
-        assert.throws(() => one({ json: { path: 'a', equals: 1 } }), /check\.json 須為陣列/)
-        assert.throws(() => one({ json: [{ equals: 1 }] }), /check\.json\[0\] 須有 path/)
+        assert.throws(() => one({ json: { path: 'a', equals: 1 } }), { message: 'invalid phases[0].steps[0][0].check.json: must be an array' })
+        assert.throws(() => one({ json: [{ equals: 1 }] }), { message: 'invalid phases[0].steps[0][0].check.json[0]: must be an object whose path is a non-empty string' })
         //規則: equals 必須給且可序列化(缺少時 undefined === undefined, 缺少的標頭或欄位反而通過檢核)
-        assert.throws(() => one({ header: { name: 'X-A' } }), /check\.header\.equals 須為字串/)
-        assert.throws(() => one({ header: { name: 'X-A', equals: 1 } }), /check\.header\.equals 須為字串/)
-        assert.throws(() => one({ json: [{ path: 'a' }] }), /check\.json\[0\]\.equals 須為字串、有限數字、布林或 null/)
-        assert.throws(() => one({ json: [{ path: 'a', equals: undefined }] }), /check\.json\[0\]\.equals/)
-        assert.throws(() => one({ json: [{ path: 'a', equals: NaN }] }), /check\.json\[0\]\.equals/)
-        assert.throws(() => one({ json: [{ path: 'a', equals: {} }] }), /check\.json\[0\]\.equals/)
+        assert.throws(() => one({ header: { name: 'X-A' } }), { message: 'invalid phases[0].steps[0][0].check.header.equals: must be a string' })
+        assert.throws(() => one({ header: { name: 'X-A', equals: 1 } }), { message: 'invalid phases[0].steps[0][0].check.header.equals: must be a string' })
+        assert.throws(() => one({ json: [{ path: 'a' }] }), { message: 'invalid phases[0].steps[0][0].check.json[0].equals: must be a string, a finite number, a boolean or null' })
+        assert.throws(() => one({ json: [{ path: 'a', equals: undefined }] }), { message: 'invalid phases[0].steps[0][0].check.json[0].equals: must be a string, a finite number, a boolean or null' })
+        assert.throws(() => one({ json: [{ path: 'a', equals: NaN }] }), { message: 'invalid phases[0].steps[0][0].check.json[0].equals: must be a string, a finite number, a boolean or null' })
+        assert.throws(() => one({ json: [{ path: 'a', equals: {} }] }), { message: 'invalid phases[0].steps[0][0].check.json[0].equals: must be a string, a finite number, a boolean or null' })
         //規則: 合格者不拋錯(equals 可為字串、有限數字、布林、null)
         one({ status: [200, 204], header: { name: 'Content-Type', equals: 'x' }, json: [{ path: 'a.b', equals: 1 }] })
         one({ json: [{ path: 'a', equals: 'x' }, { path: 'b', equals: true }, { path: 'c', equals: null }, { path: 'd', equals: 0 }] })
@@ -251,34 +255,34 @@ describe('scenario: validateScenario', function () {
     it('稀疏陣列: 空位視為未給而拒收(序列化後空位會變成 null)', function () {
         let sleep = { kind: 'sleep', sec: 1 }
         //規則: 各陣列之每個索引皆須檢核, 不得因 forEach、every 跳過空位而放行
-        assert.throws(() => validateScenario({ phases: new Array(1) }), /phases\[0\] 須為物件/)
-        assert.throws(() => validateScenario({ phases: [sleep, , sleep] }), /phases\[1\] 須為物件/) // eslint-disable-line no-sparse-arrays
-        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: new Array(1) }] }), /steps\[0\] 須為請求之陣列/)
-        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [new Array(1)] }] }), /steps\[0\]\[0\]: 請求須為物件/)
-        assert.throws(() => validateScenario({ phases: [{ kind: 'stay', sec: 2, ticks: new Array(1) }] }), /ticks\[0\] 須為物件/)
-        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [[req({ check: { status: [200, , 201] } })]] }] }), /check\.status 須為非空之整數陣列/) // eslint-disable-line no-sparse-arrays
-        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [[req({ check: { json: new Array(1) } })]] }] }), /check\.json\[0\] 須有 path/)
-        assert.throws(() => validateScenario({ bodiesPerVu: { p: new Array(2) }, phases: [sleep] }), /bodiesPerVu\.p\[0\] 須為 base64 字串/)
+        assert.throws(() => validateScenario({ phases: new Array(1) }), { message: 'invalid phases[0]: must be an object' })
+        assert.throws(() => validateScenario({ phases: [sleep, , sleep] }), { message: 'invalid phases[1]: must be an object' }) // eslint-disable-line no-sparse-arrays
+        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: new Array(1) }] }), { message: 'invalid phases[0].steps[0]: must be an array of requests' })
+        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [new Array(1)] }] }), { message: 'invalid phases[0].steps[0][0]: must be a request object' })
+        assert.throws(() => validateScenario({ phases: [{ kind: 'stay', sec: 2, ticks: new Array(1) }] }), { message: 'invalid phases[0].ticks[0]: must be an object' })
+        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [[req({ check: { status: [200, , 201] } })]] }] }), { message: 'invalid phases[0].steps[0][0].check.status: must be a non-empty array of integers' }) // eslint-disable-line no-sparse-arrays
+        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [[req({ check: { json: new Array(1) } })]] }] }), { message: 'invalid phases[0].steps[0][0].check.json[0]: must be an object whose path is a non-empty string' })
+        assert.throws(() => validateScenario({ bodiesPerVu: { p: new Array(2) }, phases: [sleep] }), { message: 'invalid bodiesPerVu.p[0]: must be a base64 string (standard alphabet with = padding)' })
     })
 
     it('原型屬性名稱: 不得作為分組名稱、計時名稱或本體引用', function () {
         //規則: __proto__ 無法作為普通物件的鍵(k6 腳本以物件記錄分組與計時), 拒收
-        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [[req({ name: '__proto__' })]] }] }), /請求之 name 須為/)
-        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', timer: '__proto__', steps: [[req()]] }] }), /timer 不得與 k6 內建指標或 app_errors 同名/)
+        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [[req({ name: '__proto__' })]] }] }), { message: 'invalid phases[0].steps[0][0].name: must be a non-empty string of letters, digits, underscores, dots, colons or hyphens other than \'__proto__\'' })
+        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', timer: '__proto__', steps: [[req()]] }] }), { message: 'invalid phases[0].timer: must not be a k6 built-in metric name, \'app_errors\' or \'__proto__\'' })
         //規則: body.ref、body.refPerVu 須為使用方自己給的鍵, 繼承自 Object.prototype 者(如 toString)不算存在
-        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [[req({ body: { ref: 'toString' } })]] }] }), /body\.ref 不在 bodies:toString/)
-        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [[req({ body: { refPerVu: 'constructor' } })]] }] }), /body\.refPerVu 不在 bodiesPerVu:constructor/)
+        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [[req({ body: { ref: 'toString' } })]] }] }), { message: 'invalid phases[0].steps[0][0].body.ref: must be a key of bodies' })
+        assert.throws(() => validateScenario({ phases: [{ kind: 'requests', steps: [[req({ body: { refPerVu: 'constructor' } })]] }] }), { message: 'invalid phases[0].steps[0][0].body.refPerVu: must be a key of bodiesPerVu' })
         //規則: 合格之名稱(含 toString 這類一般字串)不拋錯
         validateScenario({ phases: [{ kind: 'requests', timer: 'toString_t', steps: [[req({ name: 'toString' })]] }] })
     })
 
     it('timer 不得與內建指標同名或以 _ok 結尾', function () {
         let one = (timer) => validateScenario({ phases: [{ kind: 'requests', timer, steps: [[req()]] }] })
-        //規則: timer 不得與 k6 內建指標或 app_errors 同名(k6 建立指標時重名即失敗)
-        assert.throws(() => one('http_reqs'), /timer 不得與 k6 內建指標或 app_errors 同名.*:http_reqs/)
-        assert.throws(() => one('app_errors'), /timer 不得與 k6 內建指標或 app_errors 同名/)
-        //規則: timer 不得以 _ok 結尾(<timer>_ok 為其全部成功之比例指標)
-        assert.throws(() => one('enter_ok'), /timer 不得以 _ok 結尾:enter_ok/)
+        //規則: timer 不可與 k6 內建指標或 app_errors 同名(k6 建立指標時重名即失敗)
+        assert.throws(() => one('http_reqs'), { message: 'invalid phases[0].timer: must not be a k6 built-in metric name, \'app_errors\' or \'__proto__\'' })
+        assert.throws(() => one('app_errors'), { message: 'invalid phases[0].timer: must not be a k6 built-in metric name, \'app_errors\' or \'__proto__\'' })
+        //規則: timer 不可以 _ok 結尾(<timer>_ok 為其全部成功之比例指標)
+        assert.throws(() => one('enter_ok'), { message: 'invalid phases[0].timer: must not end with \'_ok\'' })
         //規則: 合格者不拋錯
         one('enter_page')
     })
@@ -357,7 +361,7 @@ describe('scenario: maskDeep、maskFile、releaseAll', function () {
         let j = JSON.parse(JSON.stringify(maskDeep(src, secrets), null, 2))
         //規則: 值與鍵名中之session值皆改為<鍵>(序列化前遮蔽, 已跳脫之值也不遺漏)
         assert.equal(j.scenario.name, 'x <token> y')
-        assert.deepEqual(j.scenario.list, ['<bad"key>', 5, null, true])
+        assert.deepStrictEqual(j.scenario.list, ['<bad"key>', 5, null, true])
         assert.deepEqual(Object.keys(j), ['scenario', 'n', 'k <token>'])
         //規則: 不改動來源物件
         assert.equal(src.scenario.name, 'x ab"cd\\ef-1234 y')
@@ -507,7 +511,7 @@ describe('scenario: maskDeep、maskFile、releaseAll', function () {
         for (let v of [undefined, null, false, 0, '', 'ok', true, {}]) {
             assert.deepEqual(await releaseAll(async () => v, sessions, secrets, log), sessions, JSON.stringify(v))
         }
-        assert.equal(logs.length, 8)
+        assert.deepEqual(logs, Array(8).fill('invalid opt.releaseSessions: must return an array of the sessions not released (empty if all released), treating all as not released'))
         //規則: 拋錯(同步或非同步)視為全部未能釋放, 不拋出; 訊息中 session 之值已遮蔽
         logs.length = 0
         assert.deepEqual(await releaseAll(() => {
@@ -531,6 +535,144 @@ describe('scenario: maskDeep、maskFile、releaseAll', function () {
         }, sessions, collectSecrets(sessions), (m) => logs.push(m))
         assert.ok(!logs[0].includes('BEGIN-UNIT-KEY'), logs[0])
         assert.ok(logs[0].includes('bad <key>'), logs[0])
+    })
+
+})
+
+
+describe('scenario: 訊息不帶輸入值、物件須為一般物件', function () {
+
+    let msgOf = (sc) => {
+        try {
+            validateScenario(sc)
+        }
+        catch (err) {
+            return err.message
+        }
+        return ''
+    }
+    let one = (o) => ({ phases: [{ kind: 'requests', steps: [[req(o)]] }] })
+
+    it('情境之各欄無效: 訊息以索引定位, 不帶該值', function () {
+        let cases = [
+            one({ name: 'ZZMARKER\n' }),
+            one({ name: '__proto__', url: 'ZZMARKER' }),
+            one({ method: 'ZZMARKER bad' }),
+            one({ url: { ZZMARKER: 1 } }),
+            one({ body: { ref: 'ZZMARKER' } }),
+            one({ body: { refPerVu: 'ZZMARKER' } }),
+            { phases: [{ kind: 'requests', timer: 'ZZMARKER-bad', steps: [[req()]] }] },
+            { phases: [{ kind: 'requests', timer: 'ZZMARKER_ok', steps: [[req()]] }] },
+            { phases: [{ kind: 'ZZMARKER' }] },
+        ]
+        for (let [i, sc] of cases.entries()) {
+            let m = msgOf(sc)
+            //規則: 情境有誤即拋錯, 訊息指出位置, 不帶使用方之值(dspec V20)
+            assert.ok(m, `${i}`)
+            assert.ok(!m.includes('ZZMARKER'), `${i}: ${m}`)
+        }
+    })
+
+    it('各欄無效: 全部拒絕訊息逐字為 invalid <位置>: must …, 位置以索引與鍵名指出', function () {
+        let at = 'phases[0].steps[0][0]'
+        class Q {
+            constructor() {
+                this.name = 'x'
+                this.path = 'a'
+                this.equals = 'v'
+            }
+        }
+        let sleep = { kind: 'sleep', sec: 1 }
+        let ph = (o) => ({ phases: [{ kind: 'requests', steps: [[req()]], ...o }] })
+        let stay = (o) => ({ phases: [{ kind: 'stay', sec: 2, ticks: [], ...o }] })
+        let b64 = 'must be a base64 string (standard alphabet with = padding)'
+        let mName = `must be a non-empty string of letters, digits, underscores, dots, colons or hyphens other than '__proto__'`
+        let mHeader = 'must be an object whose name is a non-empty string'
+        let mPath = 'must be an object whose path is a non-empty string'
+        let mEquals = 'must be a string, a finite number, a boolean or null'
+        let mReserved = `must not be a k6 built-in metric name, 'app_errors' or '__proto__'`
+        let cases = [
+            //情境、本體
+            [undefined, 'invalid scenario: must be an object'],
+            [[], 'invalid scenario: must be an object'],
+            [{}, 'invalid phases: must be a non-empty array'],
+            [{ phases: 'x' }, 'invalid phases: must be a non-empty array'],
+            [{ phases: [] }, 'invalid phases: must be a non-empty array'],
+            [{ bodies: [], phases: [sleep] }, 'invalid bodies: must be an object'],
+            [{ bodies: null, phases: [sleep] }, 'invalid bodies: must be an object'],
+            [{ bodiesPerVu: 'x', phases: [sleep] }, 'invalid bodiesPerVu: must be an object'],
+            [{ bodies: { ok: 'AQID', b: 5 }, phases: [sleep] }, `invalid bodies.b: ${b64}`],
+            [{ bodiesPerVu: { p: 'AQID' }, phases: [sleep] }, 'invalid bodiesPerVu.p: must be a non-empty array'],
+            [{ bodiesPerVu: { p: [] }, phases: [sleep] }, 'invalid bodiesPerVu.p: must be a non-empty array'],
+            [{ bodiesPerVu: { p: ['AQID', 'A'] }, phases: [sleep] }, `invalid bodiesPerVu.p[1]: ${b64}`],
+            //階段
+            [{ phases: [sleep, 'x'] }, 'invalid phases[1]: must be an object'],
+            [{ phases: [{ ...sleep, name: 5 }] }, 'invalid phases[0].name: must be a string'],
+            [{ phases: [{ kind: 'x' }] }, `invalid phases[0].kind: must be one of 'requests', 'stay', 'sleep'`],
+            [{ phases: [{}] }, `invalid phases[0].kind: must be one of 'requests', 'stay', 'sleep'`],
+            [ph({ steps: undefined }), 'invalid phases[0].steps: must be a non-empty array'],
+            [ph({ steps: [] }), 'invalid phases[0].steps: must be a non-empty array'],
+            [ph({ steps: [[req()], req()] }), 'invalid phases[0].steps[1]: must be an array of requests'],
+            [ph({ timer: 5 }), 'invalid phases[0].timer: must be a string of letters, digits or underscores not starting with a digit'],
+            [ph({ timer: '1a' }), 'invalid phases[0].timer: must be a string of letters, digits or underscores not starting with a digit'],
+            [ph({ timer: 'app_errors' }), `invalid phases[0].timer: ${mReserved}`],
+            [ph({ timer: '__proto__' }), `invalid phases[0].timer: ${mReserved}`],
+            [ph({ timer: 'a_ok' }), `invalid phases[0].timer: must not end with '_ok'`],
+            [stay({ sec: 2.5 }), 'invalid phases[0].sec: must be a positive integer (seconds)'],
+            [stay({ ticks: undefined }), 'invalid phases[0].ticks: must be an array'],
+            [stay({ ticks: ['x'] }), 'invalid phases[0].ticks[0]: must be an object'],
+            [stay({ ticks: [{ every: 0, reqs: [] }] }), 'invalid phases[0].ticks[0].every: must be a positive integer (seconds)'],
+            [stay({ ticks: [{ every: 1, reqs: [] }, { every: 1 }] }), 'invalid phases[0].ticks[1].reqs: must be an array of requests'],
+            [{ phases: [{ kind: 'sleep', sec: '1' }] }, 'invalid phases[0].sec: must be a non-negative number (seconds)'],
+            //請求(steps 與 ticks 之位置)
+            [ph({ steps: [[req(), 'x']] }), 'invalid phases[0].steps[0][1]: must be a request object'],
+            [{ phases: [sleep, { kind: 'stay', sec: 2, ticks: [{ every: 1, reqs: [req(), req({ url: '' })] }] }] }, 'invalid phases[1].ticks[0].reqs[1].url: must be a non-empty string'],
+            [one({ name: 'a b' }), `invalid ${at}.name: ${mName}`],
+            [one({ name: 5 }), `invalid ${at}.name: ${mName}`],
+            [one({ name: '__proto__' }), `invalid ${at}.name: ${mName}`],
+            [one({ url: undefined }), `invalid ${at}.url: must be a non-empty string`],
+            [one({ url: '' }), `invalid ${at}.url: must be a non-empty string`],
+            [one({ url: 5 }), `invalid ${at}.url: must be a non-empty string`],
+            [one({ method: '1GET' }), `invalid ${at}.method: must be a string of letters, digits, underscores or hyphens starting with a letter`],
+            [one({ headers: 'x' }), `invalid ${at}.headers: must be an object`],
+            [one({ body: 'x' }), `invalid ${at}.body: must be an object with ref, refPerVu or text`],
+            [one({ body: { ref: 'nope' } }), `invalid ${at}.body.ref: must be a key of bodies`],
+            [one({ body: { refPerVu: 'nope' } }), `invalid ${at}.body.refPerVu: must be a key of bodiesPerVu`],
+            [one({ body: { text: 5 } }), `invalid ${at}.body.text: must be a string`],
+            [one({ check: 'x' }), `invalid ${at}.check: must be an object`],
+            [one({ check: { status: 200 } }), `invalid ${at}.check.status: must be a non-empty array of integers`],
+            [one({ check: { status: [] } }), `invalid ${at}.check.status: must be a non-empty array of integers`],
+            [one({ check: { header: { equals: 'v' } } }), `invalid ${at}.check.header: ${mHeader}`],
+            [one({ check: { header: { name: '', equals: 'v' } } }), `invalid ${at}.check.header: ${mHeader}`],
+            [one({ check: { header: { name: 1, equals: 'v' } } }), `invalid ${at}.check.header: ${mHeader}`],
+            [one({ check: { header: new Q() } }), `invalid ${at}.check.header: ${mHeader}`],
+            [one({ check: { header: { name: 'X-A' } } }), `invalid ${at}.check.header.equals: must be a string`],
+            [one({ check: { json: {} } }), `invalid ${at}.check.json: must be an array`],
+            [one({ check: { json: [{ equals: 1 }] } }), `invalid ${at}.check.json[0]: ${mPath}`],
+            [one({ check: { json: [{ path: '', equals: 1 }] } }), `invalid ${at}.check.json[0]: ${mPath}`],
+            [one({ check: { json: [{ path: 1, equals: 1 }] } }), `invalid ${at}.check.json[0]: ${mPath}`],
+            [one({ check: { json: [new Q()] } }), `invalid ${at}.check.json[0]: ${mPath}`],
+            [one({ check: { json: [{ path: 'a', equals: 1 }, { path: 'a' }] } }), `invalid ${at}.check.json[1].equals: ${mEquals}`],
+        ]
+        for (let [i, [sc, msg]] of cases.entries()) {
+            //規則: 情境有誤即拋錯, 訊息為 invalid <位置>: must …(README〈情境〉, dspec V19)
+            assert.equal(msgOf(sc), msg, `${i}`)
+        }
+    })
+
+    it('情境內之物件欄位給類別實例即拒', function () {
+        class H {
+            constructor() {
+                this.a = 'b'
+            }
+        }
+        //規則: 物件判定採 isPlainObj
+        assert.equal(msgOf({ bodies: new H(), phases: [{ kind: 'sleep', sec: 1 }] }), 'invalid bodies: must be an object')
+        assert.equal(msgOf({ bodiesPerVu: new H(), phases: [{ kind: 'sleep', sec: 1 }] }), 'invalid bodiesPerVu: must be an object')
+        assert.equal(msgOf(one({ body: new H() })), 'invalid phases[0].steps[0][0].body: must be an object with ref, refPerVu or text')
+        assert.equal(msgOf(one({ check: new H() })), 'invalid phases[0].steps[0][0].check: must be an object')
+        assert.equal(msgOf({ phases: [new H()] }), 'invalid phases[0]: must be an object')
+        assert.equal(msgOf(Object.assign(new H(), { phases: [{ kind: 'sleep', sec: 1 }] })), 'invalid scenario: must be an object')
     })
 
 })

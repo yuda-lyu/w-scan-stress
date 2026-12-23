@@ -12,6 +12,9 @@ import { strict as assert } from 'assert'
 import fs from 'fs'
 import path from 'path'
 import { pathToFileURL } from 'url'
+import { createRequire, syncBuiltinESMExports } from 'node:module'
+import { EventEmitter } from 'node:events'
+import { mock } from 'node:test'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import { locateK6Script, k6Version, runK6, gateTriggered } from '../src/k6.mjs'
 import { collectSecrets } from '../src/scenario.mjs'
@@ -129,7 +132,7 @@ describe('k6: locateK6Script、k6Version', function () {
         let fpFake = path.join(fd, 'k6.exe')
         fs.writeFileSync(fpFake, 'not an executable', 'utf8')
         //規則: 不可執行即拋錯並指出路徑
-        await assert.rejects(async () => k6Version(fpFake), (err) => err.message.includes('無法執行 k6') && err.message.includes(fpFake))
+        await assert.rejects(async () => k6Version(fpFake), (err) => /^無法執行 k6\([A-Z_]+\)$/.test(err.message) && !err.message.includes(fpFake))
         await assert.rejects(async () => k6Version(path.join(fd, 'none.exe')), /無法執行 k6/)
     })
 
@@ -137,8 +140,8 @@ describe('k6: locateK6Script、k6Version', function () {
         for (let ext of ['.cmd', '.bat']) {
             let fp = path.join(fd, `k6${ext}`)
             fs.writeFileSync(fp, '@echo k6 v9.9.9\r\n', 'utf8')
-            //規則: k6 須可由 runK6 啟動, 否則於取 session 前拋錯
-            await assert.rejects(async () => k6Version(fp), /無法執行 k6/, ext)
+            //規則: k6 須可由 runK6 啟動, 否則於取 session 前拋錯; 屬輸入無效, 訊息以參數名定位(dspec V19), 不帶路徑
+            await assert.rejects(async () => k6Version(fp), { message: 'invalid opt.k6Path: must be a k6 executable, not a .cmd or .bat file' }, ext)
         }
     })
 
@@ -237,7 +240,7 @@ describe('k6: runK6', function () {
             let fdLevel = path.join(fd, exe === fpFake ? 'lv2' : 'lv1')
             fs.mkdirSync(fdLevel, { recursive: true })
             //規則: k6 無法啟動時 reject(帶路徑), 不得成為未捕捉之例外
-            await assert.rejects(runK6(exe, 'x.js', {}, fdLevel, true), (err) => err.message.includes('無法啟動 k6') && err.message.includes(exe))
+            await assert.rejects(runK6(exe, 'x.js', {}, fdLevel, true), (err) => /^無法啟動 k6\([A-Z_]+\)$/.test(err.message) && !err.message.includes(exe))
             //規則: 寫入k6.log之串流已關閉(檔案存在且可刪除)
             assert.ok(fs.existsSync(path.join(fdLevel, 'k6.log')))
             fs.rmSync(fdLevel, { recursive: true, force: false })
@@ -303,6 +306,203 @@ describe('k6: gateTriggered', function () {
         //規則: 分組之門檻只供報告標示, 不中止
         let s = summary(true, true, true, { 'http_req_duration{name:list}': th(false) })
         assert.equal(gateTriggered(put('name', s)), false)
+    })
+
+})
+
+
+describe('k6: 訊息不帶執行檔路徑', function () {
+
+    it('執行檔不存在或不是可執行檔: 只帶錯誤碼, 不帶路徑', async function () {
+        let exe = path.resolve('./test/_tmp/ZZMARKER/k6.exe')
+        let err = await k6Version(exe).then(() => null, (e) => e)
+        //規則: 無法執行 k6 之訊息不帶路徑(dspec V20)
+        assert.match(err.message, /^無法執行 k6\([A-Za-z0-9_]+\)$/)
+        assert.ok(!err.message.includes('ZZMARKER'))
+    })
+
+})
+
+
+describe('k6: 版本查詢之失敗原因與 runK6 之啟動、日誌寫入失敗(訊息只帶原因)', function () {
+
+    let fdF = path.resolve('./test/_tmp/k6fail')
+    let cwdBak = process.cwd()
+
+    before(function () {
+        fs.rmSync(fdF, { recursive: true, force: true })
+        fs.mkdirSync(fdF, { recursive: true })
+    })
+
+    after(function () {
+        process.chdir(cwdBak)
+        //runK6 於日誌開檔失敗時即 reject(子行程已送終止但可能尚未結束, 仍占用其工作目錄), 故重試
+        fs.rmSync(fdF, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+        assert.ok(!fs.existsSync(fdF))
+    })
+
+    //以 node 充當 k6: 子行程之工作目錄放無副檔名之腳本 version、run, 其內容決定行為
+    let inDir = async (name, script, src, fun) => {
+        let d = path.join(fdF, name)
+        fs.mkdirSync(d, { recursive: true })
+        fs.writeFileSync(path.join(d, script), src, 'utf8')
+        process.chdir(d)
+        try {
+            return await fun(d)
+        }
+        finally {
+            process.chdir(cwdBak)
+        }
+    }
+
+    it('version 以非零離開碼結束: 原因為離開碼', async function () {
+        await inDir('exit', 'version', 'process.exit(3)', async () => {
+            //規則: 無法執行 k6 之原因為離開碼
+            await assert.rejects(k6Version(process.execPath), { message: '無法執行 k6(離開碼 3)' })
+        })
+    })
+
+    it('version 逾時(假計時器推進 30 秒): 原因為逾時', async function () {
+        await inDir('timeout', 'version', 'setTimeout(() => {}, 40000)', async () => {
+            mock.timers.enable({ apis: ['setTimeout'] })
+            let p = null
+            try {
+                let st = { done: false }
+                p = k6Version(process.execPath).then(() => null, (e) => e).finally(() => {
+                    st.done = true
+                })
+                let t0 = Date.now()
+                while (!st.done && Date.now() - t0 < 20000) {
+                    mock.timers.tick(30000)
+                    await new Promise((resolve) => setImmediate(resolve))
+                }
+            }
+            finally {
+                mock.timers.reset()
+            }
+            //規則: 無法執行 k6 之原因為逾時
+            assert.equal((await p)?.message, '無法執行 k6(逾時)')
+        })
+    })
+
+    it('無離開碼、錯誤碼且非逾時(路徑含 NUL 字元而未啟動): 原因為啟動失敗', async function () {
+        //規則: 取不到原因碼者以固定詞彙表示
+        await assert.rejects(k6Version(path.join(fdF, `a${String.fromCharCode(0)}b.exe`)), { message: '無法執行 k6(啟動失敗)' })
+    })
+
+    //以 wrap(orig, args) 之回傳代替 child_process.spawn 執行 fun, 結束即還原
+    let withSpawn = async (wrap, fun) => {
+        const cp = createRequire(import.meta.url)('node:child_process')
+        const orig = cp.spawn
+        cp.spawn = (...a) => wrap(orig, a)
+        syncBuiltinESMExports()
+        try {
+            return await fun()
+        }
+        finally {
+            cp.spawn = orig
+            syncBuiltinESMExports()
+        }
+    }
+
+    it('version 之失敗依固定詞彙(failReason)分類: 系統錯誤碼、無錯誤碼、輸入無效、被訊號終止', async function () {
+        let throwing = (props) => () => {
+            throw Object.assign(new Error('spawn C:\\ZZMARKER\\k6.exe'), props)
+        }
+        let cases = [
+            //規則: 未能啟動(error)且帶系統錯誤碼者為該錯誤碼
+            ['EACCES', throwing({ code: 'EACCES' }), 'EACCES'],
+            //規則: 未能啟動而無錯誤碼、輸入無效(params)者為「啟動失敗」
+            ['無錯誤碼', throwing({}), '啟動失敗'],
+            ['輸入無效', throwing({ code: 'ERR_INVALID_ARG_VALUE' }), '啟動失敗'],
+            //規則: 分類不看訊息文字: 文字形似離開碼、逾時之啟動錯誤仍為「啟動失敗」
+            ['形似離開碼', throwing({ code: 'Exit code 5' }), '啟動失敗'],
+            ['形似逾時', throwing({ code: 'TIMEOUT after 1s' }), '啟動失敗'],
+        ]
+        for (let [label, wrap, why] of cases) {
+            await assert.rejects(withSpawn(wrap, () => k6Version(process.execPath)), { message: `無法執行 k6(${why})` }, label)
+        }
+        //規則: 被訊號終止(signal)者為「啟動失敗」
+        await inDir('signal', 'version', 'setTimeout(() => {}, 40000)', async () => {
+            let killed = (orig, a) => {
+                let ch = orig(...a)
+                ch.once('spawn', () => ch.kill())
+                return ch
+            }
+            await assert.rejects(withSpawn(killed, () => k6Version(process.execPath)), { message: '無法執行 k6(啟動失敗)' })
+        })
+    })
+
+    it('version 逾時而子行程未結束(stuck; 假計時器推進): 原因為逾時', async function () {
+        let hang = () => {
+            let ch = new EventEmitter()
+            ch.stdout = new EventEmitter()
+            ch.stderr = new EventEmitter()
+            ch.stdin = Object.assign(new EventEmitter(), { write: () => {}, end: () => {} })
+            ch.kill = () => {}
+            return ch
+        }
+        let err
+        mock.timers.enable({ apis: ['setTimeout'] })
+        try {
+            err = await withSpawn(hang, async () => {
+                let st = { done: false }
+                let p = k6Version(process.execPath).then(() => null, (e) => e).finally(() => {
+                    st.done = true
+                })
+                let t0 = Date.now()
+                while (!st.done && Date.now() - t0 < 20000) {
+                    mock.timers.tick(30000)
+                    await new Promise((resolve) => setImmediate(resolve))
+                }
+                return p
+            })
+        }
+        finally {
+            mock.timers.reset()
+        }
+        //規則: 逾時後子行程未能結束(stuck)者亦為逾時
+        assert.equal(err?.message, '無法執行 k6(逾時)')
+    })
+
+    it('spawn 同步拋錯或 error 事件之錯誤無錯誤碼: 原因為未知原因', async function () {
+        const cp = createRequire(import.meta.url)('node:child_process')
+        const orig = cp.spawn
+        let mode = 'throw'
+        cp.spawn = () => {
+            if (mode === 'throw') throw new Error('boom')
+            const ch = new EventEmitter()
+            ch.stdout = new EventEmitter()
+            ch.stderr = new EventEmitter()
+            ch.kill = () => {}
+            setImmediate(() => ch.emit('error', new Error('boom')))
+            return ch
+        }
+        syncBuiltinESMExports()
+        try {
+            for (mode of ['throw', 'event']) {
+                let d = path.join(fdF, `nocode-${mode}`)
+                fs.mkdirSync(d, { recursive: true })
+                //規則: 無法啟動 k6 之訊息只帶原因
+                await assert.rejects(runK6('k6.exe', 'x.js', {}, d, true), { message: '無法啟動 k6(未知原因)' }, mode)
+            }
+        }
+        finally {
+            cp.spawn = orig
+            syncBuiltinESMExports()
+        }
+    })
+
+    it('k6.log 之位置為資料夾(k6 已啟動、或啟動即失敗): 以無法寫入 k6.log 拒絕, 帶錯誤碼', async function () {
+        let notExe = path.join(fdF, 'not-exe.exe')
+        fs.writeFileSync(notExe, 'not an executable', 'utf8')
+        await inDir('logdir', 'run', 'setTimeout(() => {}, 20000)', async (d) => {
+            fs.mkdirSync(path.join(d, 'k6.log'))
+            for (let exe of [process.execPath, notExe]) {
+                //規則: k6.log 無法寫入時 reject, 訊息只帶錯誤碼、不帶路徑, 錯誤碼保留於 code
+                await assert.rejects(runK6(exe, 'x.js', {}, d, true), { message: '無法寫入 k6.log: EISDIR', code: 'EISDIR' }, exe)
+            }
+        })
     })
 
 })

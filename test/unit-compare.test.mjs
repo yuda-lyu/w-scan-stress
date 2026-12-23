@@ -41,6 +41,26 @@ describe('compare: ratio', function () {
 
 describe('compare: buildCompare', function () {
 
+    it('彙總內 metrics 為陣列或缺少: 訊息只指名參數, 不帶路徑', function () {
+        let d = path.resolve('./test/_tmp/compare_ZZMARKER')
+        fs.rmSync(d, { recursive: true, force: true })
+        fs.mkdirSync(d, { recursive: true })
+        try {
+            let ok = path.join(d, 'ok.json')
+            fs.writeFileSync(ok, '{"metrics":{}}', 'utf8')
+            for (let [i, text] of ['{"metrics":[]}', '{}'].entries()) {
+                let bad = path.join(d, `bad${i}.json`)
+                fs.writeFileSync(bad, text, 'utf8')
+                //規則: metrics 須為一般物件; 訊息以參數名定位(dspec V20)
+                assert.throws(() => buildCompare(bad, ok), (e) => e.message.startsWith('fpA 指定之彙總內無 metrics') && !e.message.includes('ZZMARKER'))
+                assert.throws(() => buildCompare(ok, bad), (e) => e.message.startsWith('fpB 指定之彙總內無 metrics') && !e.message.includes('ZZMARKER'))
+            }
+        }
+        finally {
+            fs.rmSync(d, { recursive: true, force: true })
+        }
+    })
+
     let fd = path.resolve('./test/_tmp/compare')
     let fpA = path.resolve('./test/fixtures/run/vus010/summary.json')
     let fpB = path.join(fd, 'summary_b.json')
@@ -98,7 +118,7 @@ describe('compare: buildCompare', function () {
         let fpBad = path.join(fd, 'nometrics.json')
         fs.writeFileSync(fpBad, JSON.stringify({ metrics: null }), 'utf8')
         //規則: 彙總內無metrics(非k6之summary.json)者拋錯並指出檔案, 不得以TypeError中止
-        assert.throws(() => buildCompare(fpA, fpBad), (err) => err.message.includes('彙總內無 metrics') && err.message.includes(fpBad))
+        assert.throws(() => buildCompare(fpA, fpBad), (err) => err.message === 'fpB 指定之彙總內無 metrics(非 k6 之 summary.json?)' && !err.message.includes(fpBad))
         assert.throws(() => buildCompare(fpBad, fpB), /彙總內無 metrics/)
     })
 

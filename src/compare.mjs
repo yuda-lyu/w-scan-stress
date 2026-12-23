@@ -2,7 +2,7 @@
 // 分組與計時皆取自兩次之彙總本身; 兩次須為相同參數(相同在線人數、持續時間、情境)才可直接對照
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import chkPath from 'wsemi/src/chkPath.mjs'
-import isobj from 'wsemi/src/isobj.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import { GATE_METRICS } from './config.mjs'
 import { namesOf, timersOf, readSummary } from './report.mjs'
 import { g, ms, pad, padL } from './fmt.mjs'
@@ -50,8 +50,8 @@ export function buildCompare(fpA, fpB, opt = {}) {
     if (msgB) throw new Error(msgB)
     const [A, B] = [[fpA, 'fpA'], [fpB, 'fpB']].map(([fp, name]) => {
         const m = readSummary(fp, name).metrics
-        //metrics 須為一般物件(陣列亦拒, 與 k6.mjs 之 gateTriggered 同判準); 既有訊息原文不動
-        if (!isobj(m)) throw new Error(`彙總內無 metrics(非 k6 之 summary.json?):${fp}`)
+        //metrics 須為一般物件(陣列亦拒, 與 k6.mjs 之 gateTriggered 同判準); 訊息只指名參數, 不帶路徑
+        if (!isPlainObj(m)) throw new Error(`${name} 指定之彙總內無 metrics(非 k6 之 summary.json?)`)
         return m
     })
     const out = []

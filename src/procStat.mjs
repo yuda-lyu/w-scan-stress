@@ -8,6 +8,10 @@ import iseint from 'wsemi/src/iseint.mjs'
 import cint from 'wsemi/src/cint.mjs'
 
 
+//sourceText, 整體查詢失敗時一個資料來源之結果: 已執行而查無者為 none(netstat 之查無不採信, 續以 powershell 確認), 失敗者為 wsemi 之固定詞彙(timeout、error、parse、exec, 或 code 附離開碼)
+const sourceText = (s) => `${s.src} ${s.ok ? 'none' : s.reason}${s.reason === 'code' ? ` ${s.code}` : ''}`
+
+
 /**
  * 查詢監聽指定埠之行程PID(經wsemi之execProcessPortPids: Windows先netstat，查無或失敗再以Get-NetTCPConnection確認；判定不依netstat之狀態欄，因本機OS之TCP狀態值有錯置、netstat亦會漏列新起之監聽)
  *
@@ -16,21 +20,21 @@ import cint from 'wsemi/src/cint.mjs'
  * @param {Number|String} port 輸入埠號，須為1~65535之整數(十進位數字字串亦可)
  * @param {Object} [opt={}] 輸入設定物件，供測試注入，僅轉傳exec(spawnSync形之執行函數)、platform給execProcessPortPids(格式見其說明)
  * @returns {Array} 回傳PID數字陣列(去重、由小到大)，空陣列代表無人監聽
- * @throws {Error} 埠號不合法或查詢失敗時拋錯，訊息為查詢失敗之原因
+ * @throws {Error} 埠號不合法或查詢失敗時拋錯；查詢失敗之訊息為「監聽查詢失敗(<各資料來源之結果>)」，例如「監聽查詢失敗(netstat none, powershell timeout)」，不帶wsemi之原文(可能含系統路徑，保留於cause)
  */
 export function pidOfPort(port, opt = {}) {
     if (!iseint(port, { use: 'port' })) {
-        throw new Error(`port 須為 1~65535 之整數:${String(port)}`)
+        throw new Error('invalid port: must be an integer from 1 to 65535')
     }
     const p = cint(port)
-    //returnDetail: 回傳 { ok, pids, msg, ... }, 失敗之原因取其 msg; useSync: 漏給即得 Promise, 其 ok 為 undefined 而一律視為失敗
+    //returnDetail: 回傳 { ok, pids, msg, sources }; useSync: 漏給即得 Promise, 其 ok 為 undefined 而一律視為失敗
     const r = execProcessPortPids(p, {
         exec: opt.exec,
         platform: opt.platform,
         returnDetail: true,
         useSync: true,
     })
-    if (!r.ok) throw new Error(r.msg)
+    if (!r.ok) throw new Error(`監聽查詢失敗(${r.sources.map(sourceText).join(', ')})`, { cause: new Error(r.msg) })
     return r.pids
 }
 
@@ -76,7 +80,7 @@ export function procStat(pid, opt = {}) {
  *
  * @param {Object} kpSvcPort 輸入行程鍵名對埠號之物件，例如{api:8000,auth:8001}
  * @param {Object} [opt={}] 輸入設定物件，供測試注入，轉傳給pidOfPort；opt.listProcs同procStat
- * @returns {Object} 回傳行程鍵名對{pid,memMb,cpuSec}之物件；無人監聽該埠或行程清單取不到者為null；查詢監聽者失敗者為{error}，error為失敗原因字串(不與無人監聽混淆)
+ * @returns {Object} 回傳行程鍵名對{pid,memMb,cpuSec}之物件；無人監聽該埠或行程清單取不到者為null；查詢監聽者失敗者為{error}，error為pidOfPort之錯誤訊息(固定文字加各資料來源之結果，不與無人監聽混淆)
  */
 export function snapProcs(kpSvcPort, opt = {}) {
     const r = {}

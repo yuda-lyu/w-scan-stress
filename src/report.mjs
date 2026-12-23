@@ -6,7 +6,7 @@ import getOptReader from 'wsemi/src/getOptReader.mjs'
 import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 import fsReadText from 'wsemi/src/fsReadText.mjs'
 import fsExists from 'wsemi/src/fsExists.mjs'
-import isobj from 'wsemi/src/isobj.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import chkPath from 'wsemi/src/chkPath.mjs'
 import { GATE_METRICS } from './config.mjs'
 import { readError } from './scenario.mjs'
@@ -33,7 +33,7 @@ export function readSummary(fp, name) {
         const code = r.error.code
         throw Object.assign(new Error(`無法讀取 ${name} 指定之彙總: ${code || '讀取失敗'}`), code ? { code } : {})
     }
-    if (!isobj(r.success)) throw new Error(`${name} 指定之彙總內容非物件(非 k6 之 summary.json?)`)
+    if (!isPlainObj(r.success)) throw new Error(`${name} 指定之彙總內容非物件(非 k6 之 summary.json?)`)
     return r.success
 }
 
@@ -46,7 +46,7 @@ export function readSummary(fp, name) {
  */
 export function loadLevel(fd) {
     const data = fsReadJson(path.join(fd, 'summary.json')).success //讀不到或無法解析者無 success
-    if (!data || typeof data !== 'object') return null
+    if (!isPlainObj(data)) return null //陣列、null、字串、數值皆非彙總
     const sys = fsReadJson(path.join(fd, 'sys.json')).success ?? null
     const fpLog = path.join(fd, 'k6.log')
     return { fd, data, m: data.metrics || {}, sys, fpLog: fsExists(fpLog) ? fpLog : '' }
@@ -199,7 +199,7 @@ export function buildReport(fpIn, opt = {}) {
     let metaBad = false
     if (fpMeta && fsExists(fpMeta)) {
         const r = fsReadJson(fpMeta)
-        if (!r.error && isobj(r.success)) meta = r.success
+        if (!r.error && isPlainObj(r.success)) meta = r.success
         else metaBad = true
     }
     const labels = rd.read('labels') || meta.labels || {}
@@ -285,7 +285,7 @@ export function buildReport(fpIn, opt = {}) {
 
     //結果資料夾
     const lvNum = (name) => name === 'smoke' ? 0 : Number(name.slice(3))
-    const subs = fs.readdirSync(fpIn).filter((x) => /^(smoke|vus\d+)$/.test(x)).sort((a, b) => lvNum(a) - lvNum(b)) //依人數(數值)排序, 非字串順序(vus1000 在 vus200 之後)
+    const subs = readDirNames(fpIn).filter((x) => /^(smoke|vus\d+)$/.test(x)).sort((a, b) => lvNum(a) - lvNum(b)) //依人數(數值)排序, 非字串順序(vus1000 在 vus200 之後)
     const all = subs.map((s) => ({ name: s, L: loadLevel(path.join(fpIn, s)) }))
     const Ls = all.filter((x) => x.L)
     const lab = (x) => x.name === 'smoke' ? 'smoke' : `${Number(x.name.slice(3))}人`
@@ -347,4 +347,16 @@ export function buildReport(fpIn, opt = {}) {
         detail(x.L, lab(x))
     }
     return out.join('\n')
+}
+
+
+//列舉結果資料夾; 失敗時以固定詞彙加錯誤碼拋出, code 保留(Node 原生訊息含路徑, 規範 V20)
+function readDirNames(fpIn) {
+    try {
+        return fs.readdirSync(fpIn)
+    }
+    catch (err) {
+        const code = err && err.code ? err.code : ''
+        throw Object.assign(new Error(`無法讀取 fpIn 指定之結果: ${code || '讀取失敗'}`), code ? { code } : {})
+    }
 }

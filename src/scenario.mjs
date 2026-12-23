@@ -1,7 +1,7 @@
 // 情境(scenario)與 session:使用方傳入之請求動線, 格式見 k6Scenario.js 之說明; 本模組檢查其格式、摘要其內容,
 // 並處理 session: 遮蔽日誌與 meta 中 session 之值、釋放 session(釋放失敗不遮蓋呼叫端之錯誤, 也不遺失 session)
 import { basename } from 'node:path'
-import isobj from 'wsemi/src/isobj.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import isb64 from 'wsemi/src/isb64.mjs'
 import fsExists from 'wsemi/src/fsExists.mjs'
 import fsReadText from 'wsemi/src/fsReadText.mjs'
@@ -13,6 +13,7 @@ import { RESERVED_METRICS } from './config.mjs'
 
 // k6 之 b64decode(標準編碼)接受之字串: 4 字元一組, 末組可為 2 字元加 == 或 3 字元加 =, 空字串亦可; 即 wsemi 之 isb64(v, { padded: true })(非字串回傳 false)
 const isB64 = (v) => isb64(v, { padded: true })
+const B64_DESC = 'a base64 string (standard alphabet with = padding)'
 const isNum = (v, min) => typeof v === 'number' && Number.isFinite(v) && v >= min
 const isPosInt = (v) => Number.isInteger(v) && v > 0
 
@@ -23,8 +24,8 @@ const dense = (a) => Array.from(a)
 const isEq = (v) => v === null || typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))
 
 
-//codeOf, wsemi 檔案函數結果之 error(Error)所帶之錯誤碼, 無則 ''
-const codeOf = (e) => (e && typeof e === 'object' && e.code ? e.code : '')
+//codeOf, 錯誤物件(wsemi 檔案函數結果之 error、瀏覽器介面之錯誤等)所帶之錯誤碼, 無則 ''
+export const codeOf = (e) => (e && typeof e === 'object' && e.code ? e.code : '')
 
 
 /**
@@ -78,88 +79,88 @@ export function readError(what, e) {
 /**
  * 檢查情境之格式，有誤即拋錯(於施壓前檢查，不做白工)
  *
- * 凡k6Scenario.js讀取之欄位皆須檢查，否則錯誤只會在施壓開始後於k6內以執行期例外出現
+ * 凡k6Scenario.js讀取之欄位皆須檢查，否則錯誤只會在施壓開始後於k6內以執行期例外出現；
+ * 訊息為'invalid <位置>: must …'(規範V19)，位置以索引與鍵名指出，例如'invalid phases[0].steps[0][1].url: must be a non-empty string'，不帶傳入之值
  *
  * @param {Object} sc 輸入情境物件{bodies,bodiesPerVu,phases}
  * @returns {Object} 回傳原情境物件
  */
 export function validateScenario(sc) {
-    if (!isobj(sc)) throw new Error('情境須為物件')
-    if (!Array.isArray(sc.phases) || sc.phases.length === 0) throw new Error('情境須有 phases(非空陣列)')
-    if (sc.bodies !== undefined && !isobj(sc.bodies)) throw new Error('bodies 須為物件')
-    if (sc.bodiesPerVu !== undefined && !isobj(sc.bodiesPerVu)) throw new Error('bodiesPerVu 須為物件')
+    if (!isPlainObj(sc)) throw new Error('invalid scenario: must be an object')
+    if (!Array.isArray(sc.phases) || sc.phases.length === 0) throw new Error('invalid phases: must be a non-empty array')
+    if (sc.bodies !== undefined && !isPlainObj(sc.bodies)) throw new Error('invalid bodies: must be an object')
+    if (sc.bodiesPerVu !== undefined && !isPlainObj(sc.bodiesPerVu)) throw new Error('invalid bodiesPerVu: must be an object')
     const bodies = sc.bodies || {}
     const bodiesPerVu = sc.bodiesPerVu || {}
     for (const k of Object.keys(bodies)) {
-        if (!isB64(bodies[k])) throw new Error(`bodies.${k} 須為 base64 字串(標準編碼, 含補齊之 =)`)
+        if (!isB64(bodies[k])) throw new Error(`invalid bodies.${k}: must be ${B64_DESC}`)
     }
     for (const k of Object.keys(bodiesPerVu)) {
-        if (!Array.isArray(bodiesPerVu[k]) || bodiesPerVu[k].length === 0) throw new Error(`bodiesPerVu.${k} 須為非空陣列`)
+        if (!Array.isArray(bodiesPerVu[k]) || bodiesPerVu[k].length === 0) throw new Error(`invalid bodiesPerVu.${k}: must be a non-empty array`)
         dense(bodiesPerVu[k]).forEach((b, i) => {
-            if (!isB64(b)) throw new Error(`bodiesPerVu.${k}[${i}] 須為 base64 字串(標準編碼, 含補齊之 =)`)
+            if (!isB64(b)) throw new Error(`invalid bodiesPerVu.${k}[${i}]: must be ${B64_DESC}`)
         })
     }
     const ckReq = (r, where) => {
-        if (!isobj(r)) throw new Error(`${where}: 請求須為物件`)
-        if (typeof r.name !== 'string' || !/^[\w.:-]+$/.test(r.name) || r.name === '__proto__') throw new Error(`${where}: 請求之 name 須為英數字、底線、點、冒號或連字號(不得為 __proto__):${r.name}`)
-        if (!r.url) throw new Error(`${where}: 請求須有 url`)
-        if (typeof r.url !== 'string') throw new Error(`${where}: url 須為字串`)
-        if (r.method !== undefined && !(typeof r.method === 'string' && /^[A-Za-z][\w-]*$/.test(r.method))) throw new Error(`${where}: method 須為英文字母開頭、僅含英數字、底線與連字號之字串:${r.method}`)
-        if (r.headers !== undefined && !isobj(r.headers)) throw new Error(`${where}: headers 須為物件`)
+        if (!isPlainObj(r)) throw new Error(`invalid ${where}: must be a request object`)
+        if (typeof r.name !== 'string' || !/^[\w.:-]+$/.test(r.name) || r.name === '__proto__') throw new Error(`invalid ${where}.name: must be a non-empty string of letters, digits, underscores, dots, colons or hyphens other than '__proto__'`)
+        if (typeof r.url !== 'string' || !r.url) throw new Error(`invalid ${where}.url: must be a non-empty string`)
+        if (r.method !== undefined && !(typeof r.method === 'string' && /^[A-Za-z][\w-]*$/.test(r.method))) throw new Error(`invalid ${where}.method: must be a string of letters, digits, underscores or hyphens starting with a letter`)
+        if (r.headers !== undefined && !isPlainObj(r.headers)) throw new Error(`invalid ${where}.headers: must be an object`)
         if (r.body !== undefined && r.body !== null) {
-            if (!isobj(r.body)) throw new Error(`${where}: body 須為物件({ ref }、{ refPerVu } 或 { text })`)
-            if (r.body.ref !== undefined && !Object.hasOwn(bodies, r.body.ref)) throw new Error(`${where}: body.ref 不在 bodies:${r.body.ref}`)
-            if (r.body.refPerVu !== undefined && !Object.hasOwn(bodiesPerVu, r.body.refPerVu)) throw new Error(`${where}: body.refPerVu 不在 bodiesPerVu:${r.body.refPerVu}`)
-            if (r.body.text !== undefined && typeof r.body.text !== 'string') throw new Error(`${where}: body.text 須為字串`)
+            if (!isPlainObj(r.body)) throw new Error(`invalid ${where}.body: must be an object with ref, refPerVu or text`)
+            if (r.body.ref !== undefined && !Object.hasOwn(bodies, r.body.ref)) throw new Error(`invalid ${where}.body.ref: must be a key of bodies`)
+            if (r.body.refPerVu !== undefined && !Object.hasOwn(bodiesPerVu, r.body.refPerVu)) throw new Error(`invalid ${where}.body.refPerVu: must be a key of bodiesPerVu`)
+            if (r.body.text !== undefined && typeof r.body.text !== 'string') throw new Error(`invalid ${where}.body.text: must be a string`)
         }
         const c = r.check
         if (c !== undefined && c !== null) {
-            if (!isobj(c)) throw new Error(`${where}: check 須為物件`)
-            if (c.status !== undefined && !(Array.isArray(c.status) && c.status.length > 0 && dense(c.status).every(Number.isInteger))) throw new Error(`${where}: check.status 須為非空之整數陣列`)
+            if (!isPlainObj(c)) throw new Error(`invalid ${where}.check: must be an object`)
+            if (c.status !== undefined && !(Array.isArray(c.status) && c.status.length > 0 && dense(c.status).every(Number.isInteger))) throw new Error(`invalid ${where}.check.status: must be a non-empty array of integers`)
             if (c.header !== undefined) {
-                if (!(isobj(c.header) && typeof c.header.name === 'string' && c.header.name)) throw new Error(`${where}: check.header 須為有 name 之物件`)
-                if (typeof c.header.equals !== 'string') throw new Error(`${where}: check.header.equals 須為字串`)
+                if (!(isPlainObj(c.header) && typeof c.header.name === 'string' && c.header.name)) throw new Error(`invalid ${where}.check.header: must be an object whose name is a non-empty string`)
+                if (typeof c.header.equals !== 'string') throw new Error(`invalid ${where}.check.header.equals: must be a string`)
             }
             if (c.json !== undefined) {
-                if (!Array.isArray(c.json)) throw new Error(`${where}: check.json 須為陣列`)
+                if (!Array.isArray(c.json)) throw new Error(`invalid ${where}.check.json: must be an array`)
                 dense(c.json).forEach((q, i) => {
-                    if (!isobj(q) || typeof q.path !== 'string' || !q.path) throw new Error(`${where}: check.json[${i}] 須有 path`)
-                    if (!isEq(q.equals)) throw new Error(`${where}: check.json[${i}].equals 須為字串、有限數字、布林或 null(缺少時缺欄位會被視為相等)`)
+                    if (!isPlainObj(q) || typeof q.path !== 'string' || !q.path) throw new Error(`invalid ${where}.check.json[${i}]: must be an object whose path is a non-empty string`)
+                    if (!isEq(q.equals)) throw new Error(`invalid ${where}.check.json[${i}].equals: must be a string, a finite number, a boolean or null`)
                 })
             }
         }
     }
     dense(sc.phases).forEach((ph, i) => {
         const where = `phases[${i}]`
-        if (!isobj(ph)) throw new Error(`${where} 須為物件`)
-        if (ph.name !== undefined && typeof ph.name !== 'string') throw new Error(`${where}: name 須為字串`)
+        if (!isPlainObj(ph)) throw new Error(`invalid ${where}: must be an object`)
+        if (ph.name !== undefined && typeof ph.name !== 'string') throw new Error(`invalid ${where}.name: must be a string`)
         if (ph.kind === 'requests') {
-            if (!Array.isArray(ph.steps) || ph.steps.length === 0) throw new Error(`${where}: requests 須有 steps(非空陣列)`)
+            if (!Array.isArray(ph.steps) || ph.steps.length === 0) throw new Error(`invalid ${where}.steps: must be a non-empty array`)
             if (ph.timer !== undefined) {
-                if (typeof ph.timer !== 'string' || !/^[a-zA-Z_]\w*$/.test(ph.timer)) throw new Error(`${where}: timer 須為英數字與底線且不以數字開頭:${ph.timer}`)
-                if (RESERVED_METRICS.includes(ph.timer) || ph.timer === '__proto__') throw new Error(`${where}: timer 不得與 k6 內建指標或 app_errors 同名(亦不得為 __proto__):${ph.timer}`)
-                if (/_ok$/.test(ph.timer)) throw new Error(`${where}: timer 不得以 _ok 結尾:${ph.timer}`)
+                if (typeof ph.timer !== 'string' || !/^[a-zA-Z_]\w*$/.test(ph.timer)) throw new Error(`invalid ${where}.timer: must be a string of letters, digits or underscores not starting with a digit`)
+                if (RESERVED_METRICS.includes(ph.timer) || ph.timer === '__proto__') throw new Error(`invalid ${where}.timer: must not be a k6 built-in metric name, 'app_errors' or '__proto__'`)
+                if (/_ok$/.test(ph.timer)) throw new Error(`invalid ${where}.timer: must not end with '_ok'`)
             }
             dense(ph.steps).forEach((st, j) => {
-                if (!Array.isArray(st)) throw new Error(`${where}.steps[${j}] 須為請求之陣列`)
+                if (!Array.isArray(st)) throw new Error(`invalid ${where}.steps[${j}]: must be an array of requests`)
                 dense(st).forEach((r, k) => ckReq(r, `${where}.steps[${j}][${k}]`))
             })
         }
         else if (ph.kind === 'stay') {
-            if (!isPosInt(ph.sec)) throw new Error(`${where}: stay 須有 sec(正整數, 以秒計, k6 腳本逐秒執行)`)
-            if (!Array.isArray(ph.ticks)) throw new Error(`${where}: stay 須有 ticks(陣列)`)
+            if (!isPosInt(ph.sec)) throw new Error(`invalid ${where}.sec: must be a positive integer (seconds)`)
+            if (!Array.isArray(ph.ticks)) throw new Error(`invalid ${where}.ticks: must be an array`)
             dense(ph.ticks).forEach((tk, j) => {
-                if (!isobj(tk)) throw new Error(`${where}.ticks[${j}] 須為物件`)
-                if (!isPosInt(tk.every)) throw new Error(`${where}.ticks[${j}]: every 須為正整數(以秒計)`)
-                if (!Array.isArray(tk.reqs)) throw new Error(`${where}.ticks[${j}]: reqs 須為請求之陣列`)
+                if (!isPlainObj(tk)) throw new Error(`invalid ${where}.ticks[${j}]: must be an object`)
+                if (!isPosInt(tk.every)) throw new Error(`invalid ${where}.ticks[${j}].every: must be a positive integer (seconds)`)
+                if (!Array.isArray(tk.reqs)) throw new Error(`invalid ${where}.ticks[${j}].reqs: must be an array of requests`)
                 dense(tk.reqs).forEach((r, k) => ckReq(r, `${where}.ticks[${j}].reqs[${k}]`))
             })
         }
         else if (ph.kind === 'sleep') {
-            if (!isNum(ph.sec, 0)) throw new Error(`${where}: sleep 須有 sec(非負數)`)
+            if (!isNum(ph.sec, 0)) throw new Error(`invalid ${where}.sec: must be a non-negative number (seconds)`)
         }
         else {
-            throw new Error(`${where}: kind 須為 requests、stay 或 sleep:${ph.kind}`)
+            throw new Error(`invalid ${where}.kind: must be one of 'requests', 'stay', 'sleep'`)
         }
     })
     return sc
@@ -294,7 +295,7 @@ export async function releaseAll(releaseFn, sessions, secrets, log) {
     try {
         const r = await releaseFn(sessions)
         if (Array.isArray(r)) return r
-        log('opt.releaseSessions 須回傳未能釋放者之陣列(全部釋放則為空陣列), 視為全部未能釋放')
+        log('invalid opt.releaseSessions: must return an array of the sessions not released (empty if all released), treating all as not released')
     }
     catch (err) {
         //先遮蔽再取首列: 含換行之 session 值若先取首列會露出其首列

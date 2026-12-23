@@ -12,7 +12,7 @@
 - **Write/Edit 會把參數內之 `\uXXXX` 解碼成字元**(2026-12-15):測試或腳本需字面之 `﻿` 等時用 `\u{FEFF}`(ES6 字串),寫入後以 Grep 回驗.
 
 - **`finally` 內改用「回結果物件」之寫入器時,不可因它不拋錯而拿掉 `try/catch`**(2026-12-05):引數位置之 `JSON.stringify(maskDeep(…))` 仍同步拋錯(使用方之 `meta` 值含 BigInt、`toJSON` 拋錯,或於 `releaseSessions` 內才改變),拋出 `finally` 即整輪壓測結果遺失並蓋掉原始錯誤;全套與寫入失敗之測試皆綠(測不到).驗法:`unit-WScanStressFake` 之「更新時序列化拋錯」「不遮蓋原始錯誤」兩案.
-- **參數檢查類測試須帶「不存在之 k6Path」**(2026-10-18;2026-10-29 起不再下載,但仍有效):`WScanStress` 在參數檢核通過後會取得 k6 並真的施壓.第一版〈其餘參數格式有誤〉測試未帶 `k6Path`,`batchPerHost: 0` 被 `||` 當成未給而放行,於是測試下載 k6 並以預設級距(10 人,爬升 30s＋持續 3m)跑了 3.5 分鐘(情境僅 sleep,無任何網路流量).現所有〈拒收〉案皆帶 `k6Path: <不存在>`,漏檢核時以「指定之 k6 不存在」立即失敗.預設值判斷須用 `??` 而非 `||`,否則 0 被吞成預設而逃過檢核(`src/config.mjs` 之 `batchPerHost`、`gap`).
+- **參數檢查類測試須帶「不存在之 k6Path」**(2026-10-18;2026-10-29 起不再下載,但仍有效):`WScanStress` 在參數檢核通過後會取得 k6 並真的施壓.第一版〈其餘參數格式有誤〉測試未帶 `k6Path`,`batchPerHost: 0` 被 `||` 當成未給而放行,於是測試下載 k6 並以預設級距(10 人,爬升 30s＋持續 3m)跑了 3.5 分鐘(情境僅 sleep,無任何網路流量).現所有〈拒收〉案皆帶 `k6Path: <不存在>`,漏檢核時以 `invalid opt.k6Path: must be an existing file` 立即失敗.預設值判斷須用 `??` 而非 `||`,否則 0 被吞成預設而逃過檢核(`src/config.mjs` 之 `batchPerHost`、`gap`).
 - **k6 取得(2026-10-29 改)**:測試不再下載 k6(測試不得連外網).`unit-WScanStress` 之實跑所需之 k6 依序取 `K6_PATH` → `PATH` 內之 `k6.exe` → 清單所載者已在快取/`W_BIN_MIRROR` 者(`test/tools/findK6.mjs`,經 `ensureBins({ offline: true })` 校驗);皆無則實跑略過並印提示.新複製之 repo 或換了 k6 版本後(`bin/manifest.json` 更新),須於可連網環境執行一次 `ensureBins()`(例:寫 `tmp/warm.mjs` import `src/ensureBins.mjs` 呼叫)暖快取 `bin-cache/`(不入 git/npm 包).2026-10-29 實測首次使用 4.7 秒(主幹清單 404 → 退基準清單 → 下載 30MB zip → 解出 → 校驗).
 - `quiet-run` 以 cmd 執行指令,`node_modules/.bin/mocha` 這類路徑會被 cmd 當成內部指令而失敗,改用 `npx mocha …`(或 `node node_modules/mocha/bin/mocha.js …`).單檔跑法:`npx mocha --no-parallel test/unit-k6.test.mjs --timeout 180000`.eslint 同理用 `npx eslint src test g.mjs --ext .mjs`.
 - `unit-WScanStress` 之實跑 `before` 會整個刪除 `test/_tmp/WScanStress`,故單獨重跑某個 `it` 時要連同 `before`(勿只 `--grep` 內層).k6 不再放在該夾(在 `bin-cache/` 或使用者指定處).
@@ -44,6 +44,27 @@
 - **wsemi 判型函數之效能足夠**:`genDiagStreamMasker` 200 個秘密、3.5 MB 日誌約 65 ms,比逐值 `split/join` 快.
 - **`execCli` 取代 `spawnSync` 會多收 `.cmd`/`.bat`**(經 cmd 或 shim 執行),而 `spawn` 起不來:先驗版本、後以 `spawn` 啟動者,須自行拒收批次檔,否則取 session 後才失敗.
 - **假 k6 測接線**:`test/tools/spawnTap.mjs` 以 `createRequire`＋`syncBuiltinESMExports` 攔 `spawn`,把指定之 `k6Path` 改以 node 執行 `test/tools/fakeK6.mjs`;不需真 k6 即可走完主函數.此類測試對舊版跑修前紅時,每案都要帶 `mode: 'smoke'` 與 `k6Path`,並設 `W_BIN_OFFLINE=1`、禁用全域 `fetch`(舊版忽略無效值時會改走下載或預設級距長跑).
+
+## 嚴格讀取與訊息去值(2026-12-22,ss1441)
+
+- **「打錯字即改變行為」之鍵要嚴格拒絕**:`mode` 原以 `=== 'smoke'` 二分,`'Smoke'`、`'smoke '` 靜默走最高 200 人之逐級施壓.凡以字串比對分流、而另一分支較危險者,用 `rd.strictEnum`.
+- **主控台印出之報告也是訊息**:`WScanStress` 原把整份 `report` 印到主控台,首行 `資料夾: <fdRun>` 含使用者之路徑(使用者名稱);只查 `throw` 訊息會漏.查 V20 以帶標記字樣之輸入與路徑,同時比對錯誤訊息與全部主控台輸出.
+- **標記字樣要選不被合法語法接受者**:`method` 之合法樣式接受 `ZZMARKER`(字母開頭之 token),夾具要用 `'ZZMARKER bad'` 才會被拒;`strictPath` 之 NUL 訊息為 `must not contain a NUL character`(其他情形另有 `must be a non-empty string`、`must be a non-blank string`),斷言前先探一次.
+- **`isobj` 換 `isPlainObj` 會改到原本支援之用法**:以 `toJSON` 序列化之類別實例 session(見上〈遮蔽〉段)自本版起被 `getSessions` 之檢核拒收;測試改用帶 `toJSON` 之一般物件.
+- **非 Windows 之驗法**:測試內以 `Object.defineProperty(process, 'platform', …)` 暫換為 `linux`,以 `?platform=linux` 之查詢字串重新動態匯入(驗 `import` 不拋),並以替身計 `spawn`、`fetch`、`getSessions`、建夾之次數皆 0.
+- **原生錯誤也是拋錯站點**:只盤 `throw`/`reject` 會漏掉 `fs.mkdirSync`/`readdirSync` 直接拋出之 Node 錯誤(訊息含完整路徑);盤 V20 時另盤全部原生 `fs` 呼叫.
+- **主函數之變異檢查不要直接掛含真 k6 實跑之測試**:每個存活變異跑滿整套約 47 秒、153 個需 2 小時;先只用替身測試檔(約 12 秒/個),存活者補案後 `--rerun`(改碼只在原行內換呼叫、輔助函式加在檔尾,行號不變才對得上 `--rerun`).
+
+## 訊息格式、`capture` 嚴格讀取與原生錯誤之包裝(2026-12-23,ss1441b)
+
+- **大量訊息改格式時,測試之斷言改為完整訊息之逐字比對**(`{ message: '…' }`),不用含關鍵字之正規式:舊式 `/phases\[0\]\.name/` 對新舊訊息皆綠,分不出格式有沒有改;另以一張表逐站列全部拒絕訊息,使每個站點各有一列.
+- **陣列與物件鍵之嚴格讀取要「檢核之值即使用之值」**:先檢核再重讀(`opt.steps[i].run` 讀兩次)時,存取器或 Proxy 可在第二次回別的值;在 `rd.strict` 之檢核回呼內複製一次(`Array.from` 同時把稀疏空位轉為 `undefined`),其後只用副本.
+- **`Array.prototype.includes` 與 `String.prototype.includes` 同名**:寬鬆讀取時 `origins` 給字串會走子字串比對而「看似有效」.凡以 `.includes` 使用之選項,先判 `Array.isArray`.
+- **依賴套件對無效值「視為未給」者,呼叫端要自己先拒**:w-playwright 對不支援之 `channel`、非布林之 `headless`、空白之 `executablePath` 皆靜默改用受管瀏覽器;以其自己之公開函數(`getChromiumLaunchOptions({ channel })` 之回傳)判定是否支援,不自抄清單.
+- **包裝原生錯誤時要分辨是誰拋的**:事件處理內同時呼叫瀏覽器介面與使用方注入之函數(`classify`、`maskUrl`);後者自拋之錯誤包成「瀏覽器錯誤」會誤導.以旗標記下當時是否在使用方之函數內,只包裝前者.
+- **wsemi `execCli` 之 `failReason` 為 `error` 時才有 `errorCode`**;逾時分 `timeout` 與 `stuck`(終止後 3 秒內子行程未結束)兩種,只判 `timeout` 會把後者報成「啟動失敗」.以假計時器推進測 `stuck`,不必真等.
+- **機械變異起跑前,逐一想「夾具被改失效時會真的做什麼」並在測試內加守門**:①快取 `bin-cache/` 內有真 k6,丟掉 `k6Path` 之變異會走取得流程而執行真 k6——假 k6 之測試組一律 `W_BIN_OFFLINE=1` 且 `W_BIN_CACHE` 指空夾;②本機另裝有完整 Chromium 時,`headless` 預設由 `true` 改 `false` 之變異會開出可見視窗——實擷組以 `wpw.setBrowserTypeForTest({ launch: (o, next) => … })` 只放行無頭且未指定通道與執行檔者,假瀏覽器組一律拋錯.
+- **「不須等滿」一類之斷言不用牆鐘上限**:原以「整趟 `capture` 耗時 < 900 毫秒」證「本體到達即繼續」,整機滿載時全套測試量得 1291 毫秒而假紅(產品未變).改以假計時器(`mock.timers` 之 `setTimeout`、`setInterval`,連同 `performance.now`,因 wsemi `waitFun` 另以單調時鐘比對期限)推進,只量等待本身之起訖(前一句與後一句各記一次假時刻),期望值可寫成確切數字(200、1900、2000 毫秒),同時驗到輪詢間隔與時限.啟用假計時器前先確認夾具自己不用計時器(假請求之回應若以 `sleep(0)` 延遲即被凍住而懸置),等待用之空轉迴圈須有次數上限.
 
 ## 外部執行檔(k6;2026-10-29 改造,規格見主控之跨套件規格〈外部執行檔之存放下載校驗與離線〉)
 
