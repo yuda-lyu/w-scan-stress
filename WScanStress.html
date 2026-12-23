@@ -29,7 +29,7 @@
 <nav >
     
     
-    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="WScanStress.html">WScanStress</a></li></ul><h3>Global</h3><ul><li><a href="global.html#DEFAULTS">DEFAULTS</a></li><li><a href="global.html#GATE">GATE</a></li><li><a href="global.html#GATE_METRICS">GATE_METRICS</a></li><li><a href="global.html#RESERVED_METRICS">RESERVED_METRICS</a></li><li><a href="global.html#buildCompare">buildCompare</a></li><li><a href="global.html#buildReport">buildReport</a></li><li><a href="global.html#capture">capture</a></li><li><a href="global.html#collectSecrets">collectSecrets</a></li><li><a href="global.html#cpuOf">cpuOf</a></li><li><a href="global.html#diffCapture">diffCapture</a></li><li><a href="global.html#ensureBins">ensureBins</a></li><li><a href="global.html#errReason">errReason</a></li><li><a href="global.html#failStat">failStat</a></li><li><a href="global.html#failedChecks">failedChecks</a></li><li><a href="global.html#gateTriggered">gateTriggered</a></li><li><a href="global.html#genSessionMasker">genSessionMasker</a></li><li><a href="global.html#k6Version">k6Version</a></li><li><a href="global.html#listSnapErrors">listSnapErrors</a></li><li><a href="global.html#loadLevel">loadLevel</a></li><li><a href="global.html#locateK6Script">locateK6Script</a></li><li><a href="global.html#maskDeep">maskDeep</a></li><li><a href="global.html#maskFile">maskFile</a></li><li><a href="global.html#maskSecrets">maskSecrets</a></li><li><a href="global.html#maskUrlDef">maskUrlDef</a></li><li><a href="global.html#namesOf">namesOf</a></li><li><a href="global.html#normOpt">normOpt</a></li><li><a href="global.html#pidOfPort">pidOfPort</a></li><li><a href="global.html#procStat">procStat</a></li><li><a href="global.html#ratio">ratio</a></li><li><a href="global.html#readError">readError</a></li><li><a href="global.html#readKey">readKey</a></li><li><a href="global.html#readSummary">readSummary</a></li><li><a href="global.html#releaseAll">releaseAll</a></li><li><a href="global.html#runK6">runK6</a></li><li><a href="global.html#savePending">savePending</a></li><li><a href="global.html#snapProcs">snapProcs</a></li><li><a href="global.html#startSampler">startSampler</a></li><li><a href="global.html#summarizeScenario">summarizeScenario</a></li><li><a href="global.html#timersOf">timersOf</a></li><li><a href="global.html#validateScenario">validateScenario</a></li><li><a href="global.html#writeError">writeError</a></li></ul>
+    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="WScanStress.html">WScanStress</a></li></ul><h3>Global</h3><ul><li><a href="global.html#DEFAULTS">DEFAULTS</a></li><li><a href="global.html#GATE">GATE</a></li><li><a href="global.html#GATE_METRICS">GATE_METRICS</a></li><li><a href="global.html#RESERVED_METRICS">RESERVED_METRICS</a></li><li><a href="global.html#browserError">browserError</a></li><li><a href="global.html#buildCompare">buildCompare</a></li><li><a href="global.html#buildReport">buildReport</a></li><li><a href="global.html#capture">capture</a></li><li><a href="global.html#collectSecrets">collectSecrets</a></li><li><a href="global.html#cpuOf">cpuOf</a></li><li><a href="global.html#diffCapture">diffCapture</a></li><li><a href="global.html#ensureBins">ensureBins</a></li><li><a href="global.html#errReason">errReason</a></li><li><a href="global.html#failStat">failStat</a></li><li><a href="global.html#failedChecks">failedChecks</a></li><li><a href="global.html#gateTriggered">gateTriggered</a></li><li><a href="global.html#genSessionMasker">genSessionMasker</a></li><li><a href="global.html#k6Version">k6Version</a></li><li><a href="global.html#listSnapErrors">listSnapErrors</a></li><li><a href="global.html#loadLevel">loadLevel</a></li><li><a href="global.html#locateK6Script">locateK6Script</a></li><li><a href="global.html#maskDeep">maskDeep</a></li><li><a href="global.html#maskFile">maskFile</a></li><li><a href="global.html#maskSecrets">maskSecrets</a></li><li><a href="global.html#maskUrlDef">maskUrlDef</a></li><li><a href="global.html#namesOf">namesOf</a></li><li><a href="global.html#normOpt">normOpt</a></li><li><a href="global.html#pidOfPort">pidOfPort</a></li><li><a href="global.html#procStat">procStat</a></li><li><a href="global.html#ratio">ratio</a></li><li><a href="global.html#readError">readError</a></li><li><a href="global.html#readSummary">readSummary</a></li><li><a href="global.html#releaseAll">releaseAll</a></li><li><a href="global.html#runK6">runK6</a></li><li><a href="global.html#savePending">savePending</a></li><li><a href="global.html#snapProcs">snapProcs</a></li><li><a href="global.html#startSampler">startSampler</a></li><li><a href="global.html#summarizeScenario">summarizeScenario</a></li><li><a href="global.html#timersOf">timersOf</a></li><li><a href="global.html#validateScenario">validateScenario</a></li><li><a href="global.html#writeError">writeError</a></li></ul>
     
 </nav>
 
@@ -75,7 +75,8 @@
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>壓力測試</p>
-<p>以k6依使用方注入之情境(請求之動線)，由多位虛擬使用者逐級增加同時在線人數施壓(封閉模型)，量測各請求分組與計時階段之回應時間，並記錄整機與指定行程之處理器、記憶體，結果與文字報告輸出至指定資料夾，僅支援Windows</p>
+<p>以k6依使用方注入之情境(請求之動線)，由多位虛擬使用者逐級增加同時在線人數施壓(封閉模型)，量測各請求分組與計時階段之回應時間，並記錄整機與指定行程之處理器、記憶體，結果與文字報告輸出至指定資料夾，僅支援Windows(非Windows之平台於任何下載、寫檔、取session之前以'operating system is not windows'拒絕，import不拋錯)</p>
+<p>opt只讀一般物件之自有屬性，每鍵只讀一次，undefined、null之鍵視為未給；mode、levels、ramp、dur、gap、batchPerHost、gate(及其子鍵)、label、fpPending、procPorts、k6Path、offline與情境、session之函數給了而無效或讀取拋錯即拒絕，quiet、labels、meta非預期者視為未給。拒絕訊息格式為'invalid opt.&lt;鍵&gt;: must …'(陣列帶索引)，訊息與主控台輸出不帶傳入之值與使用者路徑</p>
 <p>情境之格式見src/k6Scenario.js之說明：phases依序執行，requests階段之steps依序執行、同一步之請求並行，可設timer記錄該階段所需之時間；stay階段停留指定秒數並依every週期發出請求；請求以{{變數}}代入各虛擬使用者之session，二進位本體以base64給予(共用或各虛擬使用者各自)</p>
 <p>須登入之系統，由使用方以opt.getSessions為每位虛擬使用者各取得登入狀態(如令牌)，結束時以opt.releaseSessions釋放(如登出)；本套件只負責代入與遮蔽，不涉及任何登入機制。取得session後任何失敗(情境格式、k6執行等)皆會釋放；opt.releaseSessions拋錯或回傳非陣列時視為全部未能釋放。執行中以Ctrl+C等方式強制終止本行程時，session不會釋放，結果資料夾內.manifest.json(含session之值)亦會留存，須自行處理</p>
 <p>k6：k6.exe不含於npm包，首次使用時經ensureBins依bin/manifest.json取得並校驗(SHA-256與大小)：先查快取，再查環境變數W_BIN_MIRROR之鏡像，最後自k6官方發布(版本標籤之資產網址)下載；本套件為主幹模式，執行時先取GitHub主幹之最新清單，取不到時用包內基準清單。快取預設為套件根之bin-cache/，可由W_BIN_CACHE改位置；以opt.offline(或W_BIN_OFFLINE=1)不連網，或以opt.k6Path指定執行檔而不取得。詳見README〈外部執行檔〉。k6腳本不引用網路上之函式庫</p></li></ul></dd>
@@ -84,7 +85,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WScanStress.mjs.html">WScanStress.mjs</a>, <a href="WScanStress.mjs.html#line198">line 198</a>
+        <a href="WScanStress.mjs.html">WScanStress.mjs</a>, <a href="WScanStress.mjs.html#line201">line 201</a>
     </li></ul></dd>
     
 
@@ -428,7 +429,7 @@ test()
                 </td>
             
 
-            <td class="description last"><p>輸入取得session之函數，傳入虛擬使用者數n，回傳n個session物件之陣列(或其Promise)，各session之字串值以{{鍵}}代入請求，預設不使用session</p></td>
+            <td class="description last"><p>輸入取得session之函數，傳入虛擬使用者數n，回傳n個session物件(一般物件，類別實例不收)之陣列(或其Promise)，各session之字串值以{{鍵}}代入請求，預設不使用session</p></td>
         </tr>
 
     
@@ -544,7 +545,7 @@ test()
                 </td>
             
 
-            <td class="description last"><p>輸入模式字串，'level'為逐級，'smoke'為1位虛擬使用者走1趟(驗證情境與系統一致)</p></td>
+            <td class="description last"><p>輸入模式字串，'level'為逐級，'smoke'為1位虛擬使用者走1趟(驗證情境與系統一致)；其他值(含大小寫不同、前後空白、空字串、非字串)即拒絕，不施壓</p></td>
         </tr>
 
     
@@ -782,7 +783,7 @@ test()
                 </td>
             
 
-            <td class="description last"><p>輸入安全閘與門檻之覆寫，鍵同config.mjs之GATE{failRate,appErrRate,p95Ms,timeout,nameP95Ms}</p></td>
+            <td class="description last"><p>輸入安全閘與門檻之覆寫，鍵同config.mjs之GATE{failRate,appErrRate,p95Ms,timeout,nameP95Ms}，須為一般物件(類別實例、Map等不收)，子鍵為null或undefined者取預設</p></td>
         </tr>
 
     
@@ -1273,7 +1274,7 @@ test()
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 21 2026 19:03:22 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 23 2026 19:52:59 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
