@@ -251,6 +251,9 @@ catch (err) {
 - 更新 k6（維護者）：`node toolg/genBinManifest.mjs`（查 k6 官方最新版 → 下載 Windows zip 與廠商公告之 checksums 檔 → 核對 sha256、大小 → 自算解出之 `k6.exe` 之校驗值 → 寫入 `bin/manifest.json`）；`--tag v2.3.0` 指定版本，`--dry` 乾跑（不寫檔，只印結果與相對現行清單之差異）。產生後跑測試，再推 GitHub 主幹即生效；包內基準清單於下次發布時更新。
 
 #### Breaking changes
+- **File errors** (versions later than 1.0.81, with wsemi 1.9.128):
+  - An error for a result file that cannot be written because of what is at its path now has a `code`, for example `EISDIR` when a folder is there. The message is the same. Before: there was no `code`. What to do: read `err.code` for the reason.
+  - A `fdOut`, `opt.fpPending` or `fpOut` with a part that ends with a dot or a space, or that is a reserved device name without an extension (`CON`, `NUL`, …), is refused when the first file is written: `… invalid fp: must not contain a name that is reserved on Windows or ends with a dot or space`. Before: the files were written, but most other programs could not open or delete them. What to do: use another name.
 - **Error codes** (versions later than 1.0.80): the `code` of a thrown error is always a non-empty string. An original error whose `code` is not a non-empty string (for example the numeric `code` of a `DOMException`) or cannot be read now counts as having no code. Before, such a value was copied as is, or a new error was thrown while the message was being built.
 - **Stricter option checks and value-free messages** (versions later than 1.0.79):
   - `mode` must be `'level'` or `'smoke'`; anything else (`'Smoke'`, `'smoke '`, `''`, `true`, …) is now rejected. Previously it silently ran the full level-by-level load test.

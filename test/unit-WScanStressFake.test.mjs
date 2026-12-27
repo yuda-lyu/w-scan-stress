@@ -658,7 +658,7 @@ describe('WScanStress: 接線(假 k6)', function () {
             //規則: 目標位置不是一般檔案時仍拋錯(不變成靜默), 已釋放; 訊息不帶路徑
             assert.ok(res.err, 'should reject')
             assert.equal(res.err.message, `無法寫入 ${target}: invalid fp: must be a file or not exist`)
-            assert.equal(res.err.code, undefined)
+            assert.equal(res.err.code, 'EISDIR') //wsemi 1.9.128 起, 目標為資料夾之固定說明帶 code
             assert.equal(res.released, 1)
             let dir = target === 'sys.json' ? path.join(runOf(fdo), 'smoke', target) : path.join(runOf(fdo), target)
             assert.ok(fs.statSync(dir).isDirectory(), '不得刪除或取代該資料夾')

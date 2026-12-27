@@ -37,24 +37,38 @@ export const codeOf = (e) => {
 }
 
 
+//fixedMsgOf, 錯誤物件之訊息為wsemi之固定說明(以「invalid <參數>: 」起首, 不含路徑)者回其訊息, 其餘(Node原生訊息含路徑)回''; 讀取即拋錯者亦為''
+const fixedMsgOf = (e) => {
+    try {
+        const m = e.message
+        return isestr(m) && /^invalid [^\s:]+: /.test(m) ? m : ''
+    }
+    catch {
+        return ''
+    }
+}
+
+
 /**
  * 由wsemi檔案函數(fsWriteTextAtomic、fsReadText、fsDeleteFileSafe)結果之error取失敗原因
  *
- * error為字串(wsemi之固定說明)時用其原文，為Error時用其錯誤碼，無錯誤碼則用fallback；不帶路徑(規範V20)。寫入、讀取之錯誤訊息(writeError、readError)與刪除之記錄訊息共用
+ * error為字串(wsemi之固定說明)時用其原文，為帶錯誤碼之Error時用其訊息(限wsemi之固定說明，如目標為資料夾)或其錯誤碼，無錯誤碼則用fallback；不帶路徑(規範V20)。寫入、讀取之錯誤訊息(writeError、readError)與刪除之記錄訊息共用
  *
  * @param {*} e 輸入wsemi結果之error(字串或Error)
  * @param {String} [fallback='寫入失敗'] 輸入無錯誤碼時之原因字串，預設'寫入失敗'
  * @returns {String} 回傳原因字串
  */
 export function errReason(e, fallback = '寫入失敗') {
-    return typeof e === 'string' ? e : (codeOf(e) || fallback)
+    if (typeof e === 'string') return e
+    const code = codeOf(e)
+    return (code && fixedMsgOf(e)) || code || fallback
 }
 
 
 /**
  * 由原子寫入(wsemi fsWriteTextAtomic)之失敗原因組出錯誤訊息
  *
- * 訊息為「無法寫入 <目標>: <原因>」, 不帶路徑(規範 V20); 原因為字串時用其原文, 為 Error 時用其錯誤碼(無則「寫入失敗」); 錯誤碼保留於回傳錯誤之 code
+ * 訊息為「無法寫入 <目標>: <原因>」, 不帶路徑(規範 V20); 原因依 errReason(字串原文、固定說明、錯誤碼, 皆無則「寫入失敗」); 錯誤碼保留於回傳錯誤之 code
  *
  * @param {String} what 輸入寫入目標之名稱字串(如'meta.json')
  * @param {*} e 輸入wsemi寫入結果之error(字串或Error)
@@ -71,7 +85,7 @@ export function writeError(what, e) {
 /**
  * 由讀檔(wsemi fsReadText)之失敗原因組出錯誤訊息
  *
- * 訊息為「無法讀取 <目標>: <原因>」, 不帶路徑(規範 V20); 原因為字串時用其原文, 為 Error 時用其錯誤碼(無則「讀取失敗」); 錯誤碼保留於回傳錯誤之 code
+ * 訊息為「無法讀取 <目標>: <原因>」, 不帶路徑(規範 V20); 原因依 errReason(字串原文、固定說明、錯誤碼, 皆無則「讀取失敗」); 錯誤碼保留於回傳錯誤之 code
  *
  * @param {String} what 輸入讀取目標之名稱字串(如'k6.log')
  * @param {*} e 輸入wsemi讀取結果之error(字串或Error)

@@ -469,11 +469,28 @@ describe('scenario: maskDeep、maskFile、releaseAll', function () {
     })
 
     it('errReason、writeError、readError: 失敗原因取字串原文或錯誤碼(無則預設詞), 不帶路徑, 錯誤碼保留於 code', function () {
-        //規則: 字串(wsemi 之固定說明)用原文; Error 用其錯誤碼; 無碼用預設詞(寫入「寫入失敗」、讀取「讀取失敗」、可由呼叫端指定)
+        //規則: 字串(wsemi 之固定說明)用原文; Error 用其固定說明或錯誤碼; 無碼用預設詞(寫入「寫入失敗」、讀取「讀取失敗」、可由呼叫端指定)
         assert.equal(errReason('invalid fp: must be a file or not exist'), 'invalid fp: must be a file or not exist')
         assert.equal(errReason(Object.assign(new Error('x'), { code: 'EBUSY' })), 'EBUSY')
         assert.equal(errReason(new Error('x')), '寫入失敗')
         assert.equal(errReason(new Error('x'), '刪除失敗'), '刪除失敗')
+        //規則: 帶錯誤碼而訊息為 wsemi 之固定說明(以「invalid <參數>: 」起首)者用其訊息, 其餘只用錯誤碼(Node 原生訊息含路徑); 固定說明而無錯誤碼者用預設詞
+        let mkE = (message, code) => Object.assign(new Error(message), { code })
+        assert.equal(errReason(mkE('invalid fp: must be a file or not exist', 'EISDIR')), 'invalid fp: must be a file or not exist')
+        assert.equal(errReason(mkE('invalid fpsIn[0]: must be an existing file', 'ENOENT')), 'invalid fpsIn[0]: must be an existing file')
+        for (let m of ['operation failed (code EISDIR)', 'EISDIR: illegal operation on a directory, open \'C:\\x\\meta.json\'', 'not invalid fp: C:\\x', 'invalid path C:\\x: y', 'invalid: C:\\x', 'invalid fp:C:\\x', '']) {
+            assert.equal(errReason(mkE(m, 'EISDIR')), 'EISDIR', m)
+        }
+        assert.equal(errReason(new Error('invalid fp: must be a file or not exist')), '寫入失敗')
+        let badMsg = Object.defineProperty(mkE('x', 'EISDIR'), 'message', {
+            get() {
+                throw new Error('message-boom')
+            },
+        })
+        assert.equal(errReason(badMsg), 'EISDIR', '訊息讀取即拋錯者用錯誤碼, 不外拋')
+        let eS = writeError('meta.json', mkE('invalid fp: must be a file or not exist', 'EISDIR'))
+        assert.equal(eS.message, '無法寫入 meta.json: invalid fp: must be a file or not exist')
+        assert.equal(eS.code, 'EISDIR')
         for (let v of [null, undefined, 5, true, {}, [], () => 1, Object.assign(new Error('x'), { code: '' })]) {
             assert.equal(errReason(v), '寫入失敗', String(v))
             assert.equal(errReason(v, '刪除失敗'), '刪除失敗', String(v))
