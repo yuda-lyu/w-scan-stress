@@ -14,10 +14,13 @@
 //     k6.log 與 meta.json 不含 session 之值; 結束時以 releaseSessions 釋放, 未能釋放者存於 fpPending(預設結果資料夾之 sessions_pending.json);
 //     逐級時任一級觸發安全閘(內容檢核失敗比例超過 5% 等)即不再加壓; 附加之 meta(物件或於取得 session 與情境後產生之函數)併入 meta.json;
 //     取得 session 後任何失敗(情境格式、meta、k6)皆釋放 session 並刪清單檔, 原始錯誤不被釋放之錯誤遮蓋;
-//     releaseSessions 拋錯或回傳非陣列視為全部未能釋放(存於 fpPending); getSessions 須回傳非空陣列
+//     releaseSessions 拋錯或回傳非陣列視為全部未能釋放(存於 fpPending); getSessions 須回傳非空陣列;
+//     check.status 所列之 4xx、5xx 為預期之回應, 不計為連線失敗; 每一筆不符之回應恰使連線失敗、內容檢核失敗兩比例之一增加;
+//     stay 以開始時刻加 t 秒為準送出, 不累加請求耗時; 主控台之完整輸出除 k6 自己固定印出之腳本位置外不帶路徑
 //
 import { strict as assert } from 'assert'
 import fs from 'fs'
+import http from 'http'
 import path from 'path'
 import wss from '../src/WScanStress.mjs'
 import startDemoServer from './tools/demoServer.mjs'
@@ -292,6 +295,116 @@ describe('WScanStress: 實跑', function () {
         assert.ok(r.report.includes('=== 計時 enter_page(進入頁面) ==='))
         assert.ok(r.report.includes('demo(示範服務)'))
         assert.equal(fs.readFileSync(path.join(r.fdRun, 'report.txt'), 'utf8'), r.report)
+    })
+
+    //metricsOf, 該次 smoke 之彙總 metrics
+    let metricsOf = (r) => JSON.parse(fs.readFileSync(path.join(r.fdRun, 'smoke', 'summary.json'), 'utf8')).metrics
+
+    it('真 k6: 預期之 401、404 不計為失敗; {{鍵}} 之各種鍵名與數值代入; 主控台除 k6 自己之列外不帶路徑', async function () {
+        let auth = { Authorization: 'Bearer {{token}}' }
+        let fdo = path.join(fd, 'ZZMARKER-out')
+        let id = 9007199254740993n
+        let steps = [[
+            { name: 'denied', url: `${url}/api/profile`, check: { status: [401] } },
+            { name: 'missing', url: `${url}/api/none`, headers: auth, check: { status: [200, 404] } },
+            { name: 'echo', method: 'POST', url: `${url}/api/echo`, headers: auth, body: { text: '{{使用者}}|{{a-b}}|{{ x }}|{{n}}|{{id}}|{{none}}|{{constructor}}' }, check: { status: [200], json: [{ path: 'msg', equals: `甲|1|2|12345678|${id}|{{none}}|{{constructor}}` }] } },
+        ]]
+        let r
+        let { out, err } = await captureConsole(async () => {
+            r = await wss(fdo, {
+                getSessions: async () => (await getSessions(1)).map((s) => ({ 'token': s.token, '使用者': '甲', 'a-b': '1', ' x ': '2', 'n': 12345678, id })),
+                releaseSessions: logout,
+                scenario: { phases: [{ kind: 'requests', steps }] },
+                mode: 'smoke',
+                k6Path,
+            })
+        })
+        let m = metricsOf(r)
+        //規則: 所列之 4xx 為預期之回應: 兩比例皆為 0, 不觸發安全閘; 代入之文字逐字相符
+        assert.deepStrictEqual([m.http_req_failed.values.rate, m.app_errors.values.rate, m.checks.values.rate], [0, 0, 1], JSON.stringify(m.checks))
+        assert.deepStrictEqual(r.levels, [{ vus: 1, code: 0, gate: false }])
+        let lines = (out + err).split(/[\r\n]+/)
+        //規則: 情境引用而 session 沒有之鍵提示一次
+        assert.deepStrictEqual(lines.filter((s) => s.includes('{{')), ['情境引用而 session 未提供之 {{鍵}} 共 2 個, 該處以原字面送出'])
+        //規則: 主控台之完整輸出不帶使用者之路徑; 帶路徑者只有 k6 自己固定印出之腳本位置(以明確樣式列出)
+        assert.ok(!(out + err).includes('ZZMARKER'), out + err)
+        let withPath = lines.filter((s) => /(^|[^A-Za-z])[A-Za-z]:[\\/]/.test(s))
+        assert.equal(withPath.length, 1, withPath.join('\n'))
+        assert.match(withPath[0], /^ +script: \S.*[\\/]src[\\/]k6Scenario\.js$/)
+        //規則: 本套件之 k6 腳本所印之彙總位置只有檔名
+        assert.ok(lines.includes('summary => summary.json'), lines.join('\n'))
+        //規則: 數值(含 BigInt)長度 8 以上者亦遮蔽
+        assert.ok(!(out + err).includes(String(id)) && !fs.readFileSync(path.join(r.fdRun, 'meta.json'), 'utf8').includes(String(id)))
+    })
+
+    it('真 k6: 每一筆不符之回應恰使兩比例之一增加, 觸發安全閘', async function () {
+        let auth = { Authorization: 'Bearer {{token}}' }
+        let req = (name, p, status, o = {}) => ({ name, url: `${url}${p}`, headers: auth, check: { status }, ...o })
+        let r = await wss(fdOut, {
+            getSessions,
+            releaseSessions: logout,
+            scenario: {
+                phases: [{
+                    kind: 'requests',
+                    steps: [[
+                        req('want201got200', '/api/profile', [201]), //狀態碼不符而非連線失敗 → 內容檢核失敗
+                        req('want200got404', '/api/none', [200]), //→ 連線失敗
+                        req('want403got404', '/api/none', [403]), //→ 連線失敗(只放寬所列者)
+                        req('ok', '/api/profile', [200]),
+                    ]],
+                }],
+            },
+            mode: 'smoke',
+            label: 'mismatch',
+            k6Path,
+            quiet: true,
+        })
+        let m = metricsOf(r)
+        //規則: 4 筆中 2 筆計入連線失敗、1 筆計入內容檢核失敗, 不重複
+        assert.deepStrictEqual([m.http_req_failed.values.rate, m.app_errors.values.rate, m.checks.values.rate], [0.5, 0.25, 0.25], JSON.stringify(m.app_errors))
+        assert.deepStrictEqual(r.levels, [{ vus: 1, code: 99, gate: true }])
+        assert.ok(r.report.includes('want201got200'), r.report)
+    })
+
+    it('真 k6: 預期 201 而一律得 200(連線失敗為 0): 仍觸發安全閘', async function () {
+        let r = await wss(fdOut, {
+            scenario: { phases: [{ kind: 'requests', steps: [[{ name: 'page', url: `${url}/`, check: { status: [201] } }]] }] },
+            mode: 'smoke',
+            label: 'all201',
+            k6Path,
+            quiet: true,
+        })
+        let m = metricsOf(r)
+        //規則: 狀態碼全部不符者不得因未計入連線失敗而視為通過
+        assert.deepStrictEqual([m.http_req_failed.values.rate, m.app_errors.values.rate], [0, 1])
+        assert.deepStrictEqual(r.levels, [{ vus: 1, code: 99, gate: true }])
+    })
+
+    it('真 k6: 停留期間之回應慢於週期: 依開始時刻加 t 秒送出, 已超過之該秒略過', async function () {
+        let at = []
+        let srv = http.createServer((req, res) => {
+            at.push(Date.now())
+            setTimeout(() => res.end('ok'), 1400)
+        })
+        await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve))
+        let r
+        try {
+            r = await wss(fdOut, {
+                scenario: { phases: [{ kind: 'stay', sec: 3, ticks: [{ every: 1, reqs: [{ name: 'slow', url: `http://127.0.0.1:${srv.address().port}/` }] }] }] },
+                mode: 'smoke',
+                label: 'stay',
+                k6Path,
+                quiet: true,
+            })
+        }
+        finally {
+            srv.closeAllConnections()
+            await new Promise((resolve) => srv.close(resolve))
+        }
+        //規則: 第 1 秒送出者於第 2.4 秒才回應, 第 2 秒之請求略過不補發, 第 3 秒照送(不累加耗時)
+        assert.equal(metricsOf(r)['http_req_duration{name:slow}'].values.count, 2)
+        assert.equal(at.length, 2)
+        assert.ok(Math.abs(at[1] - at[0] - 2000) < 500, String(at[1] - at[0]))
     })
 
     it('依埠找行程之查詢失敗(系統資料夾不存在, netstat 與 PowerShell 皆無法啟動): 壓測照常完成, 失敗記於日誌、sys.json 與報告, 不與無人監聽混淆', async function () {

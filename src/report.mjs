@@ -11,10 +11,27 @@ import chkPath from 'wsemi/src/chkPath.mjs'
 import { GATE_METRICS } from './config.mjs'
 import { readError } from './scenario.mjs'
 import { listSnapErrors } from './procStat.mjs'
-import { g, ms, pad, padL } from './fmt.mjs'
+import { own, isNum, objOf, labelOf, thsOf, g, ms, pad, padL } from './fmt.mjs'
 
 
 const pct = (v) => ((v || 0) * 100).toFixed(2) + '%'
+
+//mustObj, 必須參數須為一般物件, 否則以固定訊息拋錯
+const mustObj = (v, name) => {
+    if (!isPlainObj(v)) throw new Error(`invalid ${name}: must be an object`)
+}
+
+//arrOf, 陣列原樣回傳, 其餘(結果檔內容不符格式)回空陣列
+const arrOf = (v) => Array.isArray(v) ? v : []
+
+//isProcSnap, 是否為 snapProcs 之結果: 各行程為 null、{ error } 或帶數字之 memMb、cpuSec 者
+const isProcSnap = (v) => isPlainObj(v) && Object.values(v).every((x) => x === null || (isPlainObj(x) && (typeof x.error === 'string' || (isNum(x.memMb) && isNum(x.cpuSec)))))
+
+//isSys, 是否為合於格式之資源記錄(sys.json)
+const isSys = (v) => isPlainObj(v) && isNum(v.sec) && Array.isArray(v.samples) && v.samples.every((s) => isPlainObj(s) && isNum(s.cpu)) && isProcSnap(v.procBefore) && isProcSnap(v.procAfter)
+
+//isScenarioMeta, 是否為合於格式之情境摘要(meta.json 之 scenario)
+const isScenarioMeta = (v) => isPlainObj(v) && Array.isArray(v.phases) && v.phases.every(isPlainObj) && Array.isArray(v.names) && v.names.every((n) => typeof n === 'string')
 
 
 /**
@@ -27,6 +44,9 @@ const pct = (v) => ((v || 0) * 100).toFixed(2) + '%'
  * @returns {Object} 回傳彙總內容物件
  */
 export function readSummary(fp, name) {
+    const msg = chkPath(fp, 'fp')
+    if (msg) throw new Error(msg)
+    if (typeof name !== 'string' || !name) throw new Error('invalid name: must be a non-empty string')
     const r = fsReadJson(fp)
     if (r.error) {
         if (r.error.name === 'SyntaxError') throw new Error(`無法解析 ${name} 指定之彙總: 非合法之 JSON`)
@@ -42,14 +62,16 @@ export function readSummary(fp, name) {
  * 讀一級之結果(summary.json、sys.json、k6.log)
  *
  * @param {String} fd 輸入該級之資料夾路徑字串
- * @returns {Object|null} 回傳{fd,data,m,sys,fpLog}，無summary.json或其內容損毀(如k6被中斷而寫入不完整)則回傳null；sys.json損毀視為無資源記錄
+ * @returns {Object|null} 回傳{fd,data,m,sys,fpLog}，無summary.json或其內容損毀(如k6被中斷而寫入不完整)則回傳null；metrics非一般物件者m為空物件；sys.json損毀或內容不合格式(samples非陣列、元素非物件、必要欄位非數值等)視為無資源記錄(sys為null)
  */
 export function loadLevel(fd) {
+    const msg = chkPath(fd, 'fd')
+    if (msg) throw new Error(msg)
     const data = fsReadJson(path.join(fd, 'summary.json')).success //讀不到或無法解析者無 success
     if (!isPlainObj(data)) return null //陣列、null、字串、數值皆非彙總
-    const sys = fsReadJson(path.join(fd, 'sys.json')).success ?? null
+    const sys = fsReadJson(path.join(fd, 'sys.json')).success
     const fpLog = path.join(fd, 'k6.log')
-    return { fd, data, m: data.metrics || {}, sys, fpLog: fsExists(fpLog) ? fpLog : '' }
+    return { fd, data, m: objOf(data.metrics), sys: isSys(sys) ? sys : null, fpLog: fsExists(fpLog) ? fpLog : '' }
 }
 
 
@@ -60,6 +82,7 @@ export function loadLevel(fd) {
  * @returns {Array} 回傳分組名稱陣列
  */
 export function namesOf(m) {
+    mustObj(m, 'm')
     return Object.keys(m).map((k) => /^http_req_duration\{name:(.+)\}$/.exec(k)).filter(Boolean).map((r) => r[1])
 }
 
@@ -71,7 +94,8 @@ export function namesOf(m) {
  * @returns {Array} 回傳計時名稱陣列
  */
 export function timersOf(m) {
-    return Object.keys(m).filter((k) => m[`${k}_ok`] && m[k].values && m[k].values.count !== undefined)
+    mustObj(m, 'm')
+    return Object.keys(m).filter((k) => isPlainObj(own(m, `${k}_ok`)) && g(m, k, 'count') !== null)
 }
 
 
@@ -84,12 +108,12 @@ export function timersOf(m) {
 export function failedChecks(data) {
     const out = []
     const walk = (grp, prefix) => {
-        if (!grp) return
+        if (!isPlainObj(grp)) return
         const gname = grp.name ? (prefix ? `${prefix}/${grp.name}` : grp.name) : prefix
-        for (const c of grp.checks || []) {
-            if (c.fails > 0) out.push({ group: gname, name: c.name, passes: c.passes, fails: c.fails })
+        for (const c of arrOf(grp.checks)) {
+            if (isPlainObj(c) && c.fails > 0) out.push({ group: gname, name: c.name, passes: c.passes, fails: c.fails })
         }
-        for (const sub of grp.groups || []) walk(sub, gname)
+        for (const sub of arrOf(grp.groups)) walk(sub, gname)
     }
     walk(data && data.root_group, '')
     return out
@@ -109,10 +133,10 @@ export function failStat(fpLog) {
     const lines = rLog.success.replace(/\r/g, '\n').split('\n')
     let cur = ''
     let curVu = ''
-    const kp = {}
+    const kp = new Map() //以日誌內之文字為鍵, 不用一般物件(會讀到 constructor 等繼承之成員)
     let n = 0
     let first = ''
-    const kinds = {}
+    const kinds = new Map()
     for (const ln of lines) {
         const mp = /users\s+\[.*?\]\s+(\d+\/\d+) VUs\s+(\S+)\//.exec(ln)
         if (mp) {
@@ -123,14 +147,14 @@ export function failStat(fpLog) {
         if (ln.indexOf('Request Failed') >= 0) {
             n++
             if (!first) first = cur ? cur + ' (' + curVu + ' VUs)' : '(進度行之前)'
-            kp[cur] = (kp[cur] || 0) + 1
+            kp.set(cur, (kp.get(cur) || 0) + 1)
             //型態: 取 error="…"(內含跳脫之引號), 網址與位址歸一, 只留錯誤本身
             const mk = /error="((?:[^"\\]|\\.)*)"/.exec(ln)
             const kind = mk ? mk[1].replace(/\\"[^"\\]*\\"/g, '<網址>').replace(/\d+\.\d+\.\d+\.\d+:\d+/g, '<位址>').slice(0, 140) : '(未知)'
-            kinds[kind] = (kinds[kind] || 0) + 1
+            kinds.set(kind, (kinds.get(kind) || 0) + 1)
         }
     }
-    return { n, first, kp, kinds }
+    return { n, first, kp: Object.fromEntries(kp), kinds: Object.fromEntries(kinds) }
 }
 
 
@@ -142,9 +166,9 @@ export function failStat(fpLog) {
  * @returns {Number|null} 回傳使用率(%)，取不到則回傳null
  */
 export function cpuOf(sys, k) {
-    if (!sys || !sys.procBefore || !sys.procAfter) return null
-    const a = sys.procBefore[k]
-    const b = sys.procAfter[k]
+    if (!sys) return null
+    const a = own(sys.procBefore, k)
+    const b = own(sys.procAfter, k)
     if (!a || !b || a.error || b.error || a.pid !== b.pid) return null
     if (!(sys.sec > 0)) return null
     return Math.round((b.cpuSec - a.cpuSec) / sys.sec * 100)
@@ -156,14 +180,13 @@ const cpuTxt = (sys, k) => {
     return v === null ? '-' : `${v}%`
 }
 const memTxt = (sys, k) => {
-    if (!sys || !sys.procBefore || !sys.procAfter) return '-'
-    const a = sys.procBefore[k]
-    const b = sys.procAfter[k]
+    const a = own(sys.procBefore, k)
+    const b = own(sys.procAfter, k)
     if (!a || !b || a.error || b.error) return '-'
     return `${a.memMb}→${b.memMb}`
 }
 const sysCpuTxt = (sys) => {
-    if (!sys || !sys.samples || sys.samples.length === 0) return '-'
+    if (!sys || sys.samples.length === 0) return '-'
     const cs = sys.samples.map((s) => s.cpu)
     const avg = Math.round(cs.reduce((a, b) => a + b, 0) / cs.length)
     return `${avg}%/${Math.max(...cs)}%`
@@ -173,7 +196,7 @@ const sysCpuTxt = (sys) => {
 /**
  * 產製文字報告
  *
- * @param {String} fpIn 輸入結果資料夾(含smoke或vusNNN子資料夾，即WScanStress之fdRun)或單一summary.json之路徑字串；非字串、空字串或含NUL者即拒(invalid fpIn: …)；取不到狀態(如不存在)者拋「無法讀取 fpIn 指定之結果: <錯誤碼>」(保留code)；單一summary.json讀不到、非合法JSON、非一般物件者以固定訊息拋錯(不帶路徑與檔案內容)；結果資料夾之meta.json損毀或非物件時不拋錯，於報告加一列註記(參數、情境、測試機與各行程欄從缺，✗以預設門檻標示)
+ * @param {String} fpIn 輸入結果資料夾(含smoke或vusNNN子資料夾，即WScanStress之fdRun)或單一summary.json之路徑字串；非字串、空字串或含NUL者即拒(invalid fpIn: …)；取不到狀態(如不存在)者拋「無法讀取 fpIn 指定之結果: <錯誤碼>」(保留code)；單一summary.json讀不到、非合法JSON、非一般物件者以固定訊息拋錯(不帶路徑與檔案內容)；結果資料夾之meta.json損毀或非物件時不拋錯，於報告加一列註記(參數、情境、測試機與各行程欄從缺，✗以預設門檻標示)；僅其scenario不合格式者加註而只有情境從缺
  * @param {Object} [opt={}] 輸入設定物件，undefined、null或非一般物件視為未給
  * @param {String} [opt.fpLog=''] 輸入fpIn為單一summary.json時之k6.log路徑字串
  * @param {Object} [opt.labels] 輸入顯示名稱物件，預設取meta.json之labels
@@ -202,10 +225,14 @@ export function buildReport(fpIn, opt = {}) {
         if (!r.error && isPlainObj(r.success)) meta = r.success
         else metaBad = true
     }
-    const labels = rd.read('labels') || meta.labels || {}
-    const lb = (k) => labels[k] ? `${k}(${labels[k]})` : k
-    const procs = Object.keys(meta.procPorts || {})
-    const order = meta.scenario && meta.scenario.names ? meta.scenario.names : []
+    const labels = rd.read('labels') || objOf(meta.labels)
+    const lbOf = (k) => labelOf(labels, k)
+    const lb = (k) => lbOf(k) ? `${k}(${lbOf(k)})` : k
+    const procs = Object.keys(objOf(meta.procPorts))
+    //scenario 不合格式者(如被 opt.meta 之同名鍵覆寫)視同損毀: 加註, 其餘照常
+    const hasSc = meta.scenario !== undefined && meta.scenario !== null
+    const sc = isScenarioMeta(meta.scenario) ? meta.scenario : null
+    const order = sc ? sc.names : []
     const sortNames = (ns) => [...new Set([...order.filter((n) => ns.includes(n)), ...ns])] //依情境之順序, 其後為彙總中另有者
 
     //detail, 一級之明細
@@ -233,21 +260,19 @@ export function buildReport(fpIn, opt = {}) {
         p('')
         p('  ' + pad('分組', 18) + padL('次數', 8) + padL('avg', 9) + padL('med', 9) + padL('p90', 9) + padL('p95', 9) + padL('max', 9) + '   門檻')
         for (const n of sortNames(namesOf(m))) {
-            const v = m[`http_req_duration{name:${n}}`]
-            if (!v.values || !v.values.count) {
+            const k = `http_req_duration{name:${n}}`
+            if (!g(m, k, 'count')) {
                 p('  ' + pad(n, 18) + padL('(本次未發出)', 30))
                 continue
             }
-            const th = v.thresholds ? Object.entries(v.thresholds)[0] : null
+            const th = thsOf(m, k)[0]
             const ok = th ? `${th[0]} ${th[1].ok ? '✓' : '✗ 超標'}` : ''
-            p('  ' + pad(n, 18) + padL(v.values.count, 8) + padL(ms(v.values.avg), 9) + padL(ms(v.values.med), 9) + padL(ms(v.values['p(90)']), 9) + padL(ms(v.values['p(95)']), 9) + padL(ms(v.values.max), 9) + '   ' + ok + (labels[n] ? `  ${labels[n]}` : ''))
+            p('  ' + pad(n, 18) + padL(g(m, k, 'count'), 8) + ['avg', 'med', 'p(90)', 'p(95)', 'max'].map((s) => padL(ms(g(m, k, s)), 9)).join('') + '   ' + ok + (lbOf(n) ? `  ${lbOf(n)}` : ''))
         }
         p('')
         p('  安全閘:')
         for (const k of GATE_METRICS) {
-            const v = m[k]
-            if (!v || !v.thresholds) continue
-            for (const [t, r] of Object.entries(v.thresholds)) {
+            for (const [t, r] of thsOf(m, k)) {
                 p('    ' + pad(k, 20) + pad(t, 14) + (r.ok ? '✓ 未觸發' : '✗ 觸發(該級已中止)'))
             }
         }
@@ -279,7 +304,7 @@ export function buildReport(fpIn, opt = {}) {
         const data = readSummary(fpIn, 'fpIn')
         p('檔案: ' + fpIn)
         p()
-        detail({ data, m: data.metrics || {}, sys: null, fpLog: rd.read('fpLog') || '' }, '結果')
+        detail({ data, m: objOf(data.metrics), sys: null, fpLog: rd.read('fpLog') || '' }, '結果')
         return out.join('\n')
     }
 
@@ -291,11 +316,13 @@ export function buildReport(fpIn, opt = {}) {
     const lab = (x) => x.name === 'smoke' ? 'smoke' : `${Number(x.name.slice(3))}人`
 
     p('資料夾: ' + fpIn)
+    if (hasSc && !sc) p('(meta.json 之 scenario 內容損毀: 情境從缺, 各分組依彙總內之順序列出)')
     if (metaBad) p('(meta.json 無法讀取或內容損毀: 參數、情境、測試機與各行程欄從缺, 各分組 p95 之 ✗ 以預設門檻 2.00s 標示)')
     if (meta.time) {
         p(meta.mode === 'smoke' ? `參數: mode=smoke 1 位虛擬使用者走 1 趟; k6 ${meta.k6}` : `參數: mode=${meta.mode} 每級爬升 ${meta.ramp} + 持續 ${meta.dur}; 級間休息 ${meta.gap}s; k6 ${meta.k6}`)
-        if (meta.scenario) p(`情境: ${meta.scenario.phases.map((ph) => `${ph.kind}${ph.name ? `(${ph.name})` : ''}${ph.nReqs ? ` ${ph.nReqs} 個請求` : ''}`).join(' → ')}`)
-        p(`測試機: ${meta.machine && meta.machine.cpu}, ${meta.machine && meta.machine.cores} 執行緒, ${meta.machine && meta.machine.memGb} GB, ${meta.machine && meta.machine.os}`)
+        if (sc) p(`情境: ${sc.phases.map((ph) => `${ph.kind}${ph.name ? `(${ph.name})` : ''}${ph.nReqs ? ` ${ph.nReqs} 個請求` : ''}`).join(' → ')}`)
+        const mc = objOf(meta.machine)
+        p(`測試機: ${mc.cpu ?? '-'}, ${mc.cores ?? '-'} 執行緒, ${mc.memGb ?? '-'} GB, ${mc.os ?? '-'}`)
     }
     p()
     for (const x of all.filter((y) => !y.L)) {
@@ -321,24 +348,24 @@ export function buildReport(fpIn, opt = {}) {
         p(pad('在線', 7) + padL('次數', 8) + padL('全部成功', 10) + padL('med', 9) + padL('p90', 9) + padL('p95', 9) + padL('max', 9))
         for (const x of Ls) {
             const m = x.L.m
-            if (!m[t]) continue
+            if (!timersOf(m).includes(t)) continue
             p(pad(lab(x), 7) + padL(g(m, t, 'count'), 8) + padL(pct(g(m, `${t}_ok`, 'rate')), 10) + padL(ms(g(m, t, 'med')), 9) + padL(ms(g(m, t, 'p(90)')), 9) + padL(ms(g(m, t, 'p(95)')), 9) + padL(ms(g(m, t, 'max')), 9))
         }
         p()
     }
 
     const names = sortNames([...new Set(Ls.flatMap((x) => namesOf(x.L.m)))])
-    const nameP95 = meta.gate && typeof meta.gate.nameP95Ms === 'number' ? meta.gate.nameP95Ms : 2000 //0 為有效門檻, 不得當成缺值
+    const nameP95 = isNum(own(meta.gate, 'nameP95Ms')) ? meta.gate.nameP95Ms : 2000 //0 為有效門檻, 不得當成缺值
     p(`=== 各分組 p95(各級; ✗ 為超過 ${ms(nameP95)}) ===`)
     p(pad('分組', 18) + Ls.map((x) => padL(lab(x), 10)).join(''))
     for (const n of names) {
         const k = `http_req_duration{name:${n}}`
         const cells = Ls.map((x) => {
-            const v = x.L.m[k] && x.L.m[k].values
-            if (!v || !v.count) return padL('-', 10)
-            return padL(ms(v['p(95)']) + (v['p(95)'] > nameP95 ? '✗' : ''), 10)
+            if (!g(x.L.m, k, 'count')) return padL('-', 10)
+            const v = g(x.L.m, k, 'p(95)')
+            return padL(ms(v) + (v > nameP95 ? '✗' : ''), 10)
         })
-        p(pad(n, 18) + cells.join('') + (labels[n] ? `   ${labels[n]}` : ''))
+        p(pad(n, 18) + cells.join('') + (lbOf(n) ? `   ${lbOf(n)}` : ''))
     }
     p()
 

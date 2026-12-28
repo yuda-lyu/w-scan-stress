@@ -303,6 +303,14 @@ describe('procStat', function () {
             assert.deepEqual(Object.keys(r.c), ['error'])
         })
 
+        it('鍵名為 constructor、toString 等: 照常記錄, 順序不變', function () {
+            let exec = fakeExec({ netstat: ok(ns([...BG, row('TCP', '0.0.0.0:8001', '0.0.0.0:0', 'LISTENING', String(process.pid))])), powershell: ok(ps([])) })
+            let r = snapProcs({ constructor: 8001, web: 8002, toString: 8001 }, { platform: 'win32', exec })
+            //規則: 鍵名不受內建屬性名影響
+            assert.deepStrictEqual(Object.keys(r), ['constructor', 'web', 'toString'])
+            assert.deepStrictEqual([r.constructor.pid, r.web, r.toString.pid], [String(process.pid), null, String(process.pid)])
+        })
+
         it('埠號不合法者記為 { error }, 不拋出', function () {
             let r = snapProcs({ x: 'abc' })
             //規則: 查詢失敗(含埠號不合法)記錄於該鍵, 不使整次取樣中斷

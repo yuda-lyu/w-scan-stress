@@ -114,12 +114,66 @@ describe('compare: buildCompare', function () {
         assert.ok(th.some((s) => /安全閘 http_req_failed rate<0\.05\s+改善前=未觸發\s+改善後=未觸發/.test(s)))
     })
 
+    it('各列之完整文字: 名稱 20 字元靠左, 兩次之值各 12 字元靠右, 其後為對照; 安全閘之門檻式只有一方有者不列', function () {
+        let j = JSON.parse(fs.readFileSync(fpA, 'utf8'))
+        j.metrics.http_req_failed.thresholds['rate<0.99'] = { ok: true }
+        j.metrics.app_errors.thresholds = { 'rate<0.05': { ok: false } }
+        let fpA2 = path.join(fd, 'summary_a2.json')
+        fs.writeFileSync(fpA2, JSON.stringify(j), 'utf8')
+        let j2 = JSON.parse(fs.readFileSync(fpB, 'utf8'))
+        j2.metrics.app_errors.thresholds = { 'rate<0.05': { ok: true } }
+        let fpB2 = path.join(fd, 'summary_b2.json')
+        fs.writeFileSync(fpB2, JSON.stringify(j2), 'utf8')
+        let ls = buildCompare(fpA2, fpB2, { labA: '前次', labB: '後次', labels: { enter_page: '進入頁面' } }).split('\n')
+        let sp = (n) => ' '.repeat(n)
+        //規則: 各列與標題列同欄寬; 未發出者以(未發出)標示而無法對照
+        for (let s of [
+            `進入頁面 p(95)${sp(10)}${sp(7)}783ms${sp(7)}392ms   2.00x 改善`,
+            `list${sp(16)}${sp(7)}2.50s${sp(7)}1.00s   2.50x 改善`,
+            `query${sp(15)}${sp(7)}(未發出)${sp(9)}5ms   (無法對照)`,
+            `poll${sp(16)}${sp(8)}19ms${sp(7)}(未發出)   (無法對照)`,
+        ]) {
+            assert.ok(ls.includes(s), `${JSON.stringify(s)}\n${ls.join('\n')}`)
+        }
+        //規則: 安全閘列兩次皆有之門檻式與其觸發狀態
+        let gates = ls.filter((s) => s.startsWith('  安全閘 '))
+        assert.ok(gates.includes(`  安全閘 http_req_failed rate<0.05${sp(9)} 前次=未觸發  後次=未觸發`), gates.join('\n'))
+        assert.ok(gates.includes(`  安全閘 app_errors rate<0.05${sp(14)} 前次=觸發  後次=未觸發`), gates.join('\n'))
+        assert.ok(!gates.some((s) => s.includes('rate<0.99')), gates.join('\n'))
+    })
+
     it('彙總內無 metrics: 拋錯並指出檔案', function () {
         let fpBad = path.join(fd, 'nometrics.json')
         fs.writeFileSync(fpBad, JSON.stringify({ metrics: null }), 'utf8')
         //規則: 彙總內無metrics(非k6之summary.json)者拋錯並指出檔案, 不得以TypeError中止
         assert.throws(() => buildCompare(fpA, fpBad), (err) => err.message === 'fpB 指定之彙總內無 metrics(非 k6 之 summary.json?)' && !err.message.includes(fpBad))
         assert.throws(() => buildCompare(fpBad, fpB), /彙總內無 metrics/)
+    })
+
+    it('顯示名稱只取 labels 之自有鍵(計時名為 constructor、toString 等); 各層形狀不合者不拋錯', function () {
+        let j = JSON.parse(fs.readFileSync(fpA, 'utf8'))
+        let m = j.metrics
+        for (let n of ['constructor', 'toString']) {
+            m[n] = m.enter_page
+            m[`${n}_ok`] = m.enter_page_ok
+        }
+        let fp = path.join(fd, 'proto.json')
+        fs.writeFileSync(fp, JSON.stringify(j), 'utf8')
+        for (let labels of [undefined, {}, { toString: '乙' }]) {
+            let t = buildCompare(fp, fp, { labels })
+            //規則: 未給顯示名稱者以計時名列出, 不讀到內建成員
+            assert.ok(!/native code/.test(t), t)
+            assert.match(t, /^constructor p\(95\) /m)
+            assert.match(t, labels && labels.toString === '乙' ? /^乙 p\(95\) /m : /^toString p\(95\) /m)
+        }
+        let k = 'http_req_duration{name:list}'
+        for (let v of [null, 5, 'x', [], { values: null }, { values: { count: 1 }, thresholds: null }, { values: { count: 1 }, thresholds: { 'p<1': null } }]) {
+            fs.writeFileSync(fp, JSON.stringify({ metrics: { http_reqs: v, http_req_failed: v, http_req_duration: v, app_errors: v, enter_page: v, enter_page_ok: v, [k]: v } }), 'utf8')
+            for (let [a, b] of [[fp, fpA], [fpA, fp], [fp, fp]]) {
+                //規則: 彙總各層形狀不合者視為無值
+                assert.ok(!/NaN|undefined|\[object/.test(buildCompare(a, b)), JSON.stringify(v))
+            }
+        }
     })
 
     it('兩方皆未發出之分組不列', function () {

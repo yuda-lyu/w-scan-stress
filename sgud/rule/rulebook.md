@@ -11,8 +11,8 @@
 | 檔 | 內容 | 條號或節 |
 |---|---|---|
 | `rulebook.md`(本檔) | 總說明、套件定位與單一擁有者、模組分工、JSDoc、測試規範、Lint、文件、規則 → 測試對照、破壞性變更紀錄 | §0 套件定位與單一擁有者、R01、R02、R09、R10、R12、§2 規則 → 測試對照、§3 破壞性變更紀錄 |
-| `rulebook_input.md` | 參數檢核、session 生命週期與遮蔽、情境格式、路徑與出檔、測試目標、報告、日期、檔案讀寫 | R03、R04、R06～R08、R13、R17～R20 |
-| `rulebook_process.md` | 子行程、打包、k6.exe、依埠找行程、w-playwright | R05、R11、R14～R16 |
+| `rulebook_input.md` | 參數檢核、session 生命週期與遮蔽、情境格式與執行、路徑與出檔、測試目標、報告、日期、檔案讀寫、外來之鍵與內容 | R03、R04、R06～R08、R13、R17～R21 |
+| `rulebook_process.md` | 子行程、打包、k6.exe、依埠找行程、w-playwright、擷取之請求本體 | R05、R11、R14～R16、R22 |
 
 ## 0. 套件定位與單一擁有者
 
@@ -28,9 +28,11 @@
 | 預設參數、安全閘 | `src/config.mjs` 之 `DEFAULTS`、`GATE` | README `Options`、`k6Scenario.js` 之環境變數預設值 |
 | 資源記錄 | `src/procStat.mjs` | — |
 | 文字報告、對照 | `src/report.mjs`、`src/compare.mjs` | — |
-| 報告與對照共用之格式輔助(`g`、`ms`、`pad`、`padL`) | `src/fmt.mjs`(內部,不經主函數匯出,README 與 `dist` 不引用;R20) | `report.mjs`、`compare.mjs` 只匯入不重寫 |
+| 報告與對照共用之格式輔助(`g`、`ms`、`pad`、`padL`)與外來內容之取值(`own`、`isNum`、`objOf`、`labelOf`、`thsOf`;R21) | `src/fmt.mjs`(內部,不經主函數匯出,README 不引用;R20) | `report.mjs`、`compare.mjs`、`WScanStress.mjs`(只 `objOf`)只匯入不重寫 |
+| `{{鍵}}` 之寫法 | `src/k6Scenario.js` 之 `fill`(代入)與 `src/scenario.mjs` 之 `VAR_RE`(計缺鍵);k6 腳本不經打包故各寫一份,由 `unit-k6Scenario` 斷言兩者一致 | — |
 | 寫入/讀取失敗之取原因與訊息(`errReason`、`writeError`、`readError`)與取錯誤碼(`codeOf`:只收非空字串,讀取即拋錯視為無碼) | `src/scenario.mjs`(R20) | `WScanStress.mjs`、`capture.mjs`、`report.mjs` 只匯入不重寫 |
 | 瀏覽器擷取 | `src/capture.mjs`(經 `w-scan-stress/src/capture.mjs` 引用,不在 `dist` 內) | — |
+| 擷取之請求本體編號與暫存 | `src/capBody.mjs`(內部,README 與 `dist` 不引用;R22) | `capture.mjs` 只匯入 |
 
 - 已知限制:①僅 Windows(k6 之 Windows 版、依埠找行程經 wsemi `execProcessPortPids`(`useSync: true`)〔`netstat`＋`Get-NetTCPConnection`,見 R15〕、行程清單經 wsemi `execProcessList`(`useSync: true`)〔PowerShell〕、`tar.exe`).②主函數捕捉不到 Ctrl+C/行程被終止:此時 `finally` 不執行,session 未釋放且結果資料夾內 `.manifest.json`(含 session 之值)留存,須使用方自行處理(README〈Notes〉).③`capture.mjs` 經 `w-playwright`(自有套件,其精確版之 `playwright-core` 由它帶入;見 R16)啟動 Chromium 系瀏覽器並需其瀏覽器,`dist`(`main`)不含之.④k6 取得走清單之版本標籤資產網址(不查 GitHub API),主幹模式連網時每次呼叫先取一次 `raw.githubusercontent.com` 之主幹清單(2026-10-29 起,見 R14).
 
@@ -40,16 +42,16 @@
 
 ### R01 公開入口與模組分工
 
-- 內容:`src/WScanStress.mjs` 只有一個預設匯出之 async 函數;k6 執行/安全閘、情境、資源記錄、報告、對照、擷取各在子模組(k6 之取得在 `ensureBins.mjs`,為預設匯出之薄轉呼叫,亦作為 `WScanStress.ensureBins` 靜態屬性;報告與對照共用之格式輔助在內部檔 `fmt.mjs`,只供 `report.mjs`、`compare.mjs` 匯入);主檔只做參數檢核與流程編排.子模組之函數可具名匯出供單元測試,但不經主檔再匯出.
+- 內容:`src/WScanStress.mjs` 只有一個預設匯出之 async 函數;k6 執行/安全閘、情境、資源記錄、報告、對照、擷取各在子模組(k6 之取得在 `ensureBins.mjs`,為預設匯出之薄轉呼叫,亦作為 `WScanStress.ensureBins` 靜態屬性;報告與對照共用之格式輔助在內部檔 `fmt.mjs`,擷取之請求本體暫存在內部檔 `capBody.mjs`);主檔只做參數檢核與流程編排.子模組之函數可具名匯出供單元測試,但不經主檔再匯出.
 - 盤點:`grep -n "^export" src/*.mjs`;`grep -c "^export default" src/WScanStress.mjs`
-- 站點全集與判準:`WScanStress.mjs` 僅 `export default`(已套;`ensureBins` 以靜態屬性掛上,不加具名匯出,否則 rollup UMD 改輸出 `exports.default`,破壞 `require('w-scan-stress')`);其餘模組僅具名匯出(`fmt.mjs` 為內部檔,只具名匯出 `g`、`ms`、`pad`、`padL`,不入 README、`dist` 與公開匯出),`capture.mjs`、`ensureBins.mjs` 另有預設匯出(刻意:README 以 `import capture from 'w-scan-stress/src/capture.mjs'`、`import ensureBins from 'w-scan-stress/src/ensureBins.mjs'` 引用).
+- 站點全集與判準:`WScanStress.mjs` 僅 `export default`(已套;`ensureBins` 以靜態屬性掛上,不加具名匯出,否則 rollup UMD 改輸出 `exports.default`,破壞 `require('w-scan-stress')`);其餘模組僅具名匯出(`fmt.mjs`、`capBody.mjs` 為內部檔,只具名匯出,不入 README 與公開匯出),`capture.mjs`、`ensureBins.mjs` 另有預設匯出(刻意:README 以 `import capture from 'w-scan-stress/src/capture.mjs'`、`import ensureBins from 'w-scan-stress/src/ensureBins.mjs'` 引用).
 - 對應:`test/unit-WScanStress.test.mjs`、各 `unit-*.test.mjs` 以模組為單位.
 
 ### R02 JSDoc 風格(同 w-scan-dep、w-scan-vulnerability)
 
 - 內容:①檔頭 `//` 註解說明本檔職責.②每個函數(含模組私有、具名匯出者)有 `/** */`,繁體中文,首行一句話,必要時空行後補充;`@param {型別} 名稱 輸入…`、`@returns {型別} 回傳…`,非同步為 `@returns {Promise} 回傳Promise，resolve回傳…，reject回傳錯誤訊息`.③主函數 `@class` 並附 `@example`,內容與 `g.mjs`、README 範例一致.④`src/` 不得有 BigInt 字面值(jsdoc 會當掉).⑤箭頭函數之極短輔助(`ms`、`pad` 等單行)可不加.
 - 盤點:`grep -nE "^(export )?(async )?function |^(export )?const [A-Za-z]+ = (async )?\(" src/*.mjs`(逐一對照其前有 `*/`);`grep -nE "\b[0-9]+n\b" src/*.mjs src/*.js`(須無輸出).
-- 判準:函式型站點皆有 jsdoc 為已套(`WScanStress.mjs` 之 `releaseAll` 與 `WScanStress`、`k6.mjs`/`config.mjs`/`procStat.mjs`/`scenario.mjs` 之匯出函數、`ensureBins.mjs` 之 `ensureBins`、`capture.mjs`、`report.mjs`、`compare.mjs` 之匯出函數);單行 `const xx = (...) =>` 輔助為刻意不套(`fmt.mjs` 之 `g`、`ms`、`pad`、`padL`,`report.mjs` 之 `pct`、`cpuTxt`、`memTxt`、`sysCpuTxt`,`compare.mjs` 之 `uniq`,`scenario.mjs` 之 `isNum`、`isB64`).2026-10-18 盤點:無 BigInt 字面值.
+- 判準:函式型站點皆有 jsdoc 為已套(`WScanStress.mjs` 之 `releaseAll` 與 `WScanStress`、`k6.mjs`/`config.mjs`/`procStat.mjs`/`scenario.mjs` 之匯出函數、`ensureBins.mjs` 之 `ensureBins`、`capture.mjs`、`report.mjs`、`compare.mjs` 之匯出函數);單行 `const xx = (...) =>` 輔助為刻意不套(`fmt.mjs` 之全部,`capture.mjs` 之 `queryNameOf`、`ckReqs`、`capIdOf`,`report.mjs` 之 `pct`、`cpuTxt`、`memTxt`、`sysCpuTxt`、`mustObj`、`arrOf`、`isProcSnap`、`isSys`、`isScenarioMeta`,`WScanStress.mjs` 之 `jsonOf`,`compare.mjs` 之 `uniq`,`scenario.mjs` 之 `isNum`、`isB64`).2026-10-18 盤點:無 BigInt 字面值.
 - 對應指令:`node_modules/.bin/jsdoc -c <以 .jsdoc 為底、destination 改至 ./tmp/ 之設定>` 須 exit 0.
 
 ### R09 測試規範(本套件對 role-coder-for-test 之落實)
@@ -77,9 +79,11 @@
 | R12 | `unit-docs.test.mjs` | opt 鍵與文件;範例三處一致 |
 | R04 | `unit-WScanStress.test.mjs`、`unit-scenario.test.mjs`、`unit-WScanStressFake.test.mjs` | 〈實跑〉:smoke 之釋放與遮蔽、逐級之 pending、釋放拋錯、非陣列、情境產生失敗仍釋放、並行呼叫各自獨立、k6.log 遮蔽、getSessions 失敗移除空夾、fdOut 為檔案;`releaseAll`/`maskDeep`/`maskFile` 之直接案例;假 k6:`meta.json` 原子寫入、寫入失敗、更新時序列化拋錯(照常出報告、遮蔽)與不遮蓋原始錯誤 |
 | R05 | `unit-k6.test.mjs`、`unit-procStat.test.mjs` | spawn 失敗 reject(含日誌不可寫);`gateTriggered`;`pidOfPort`/`procStat`/取樣器 |
-| R06 | `unit-scenario.test.mjs` | `validateScenario` 各案(型別、equals、稀疏陣列、原型名稱、base64);〈各欄無效〉逐站釘住全部拒絕訊息(`invalid <位置>: must …`) |
+| R06 | `unit-scenario.test.mjs`、`unit-k6Scenario.test.mjs`、`unit-WScanStress.test.mjs` | `validateScenario` 各案(型別、equals、稀疏陣列、原型名稱、base64);〈各欄無效〉逐站釘住全部拒絕訊息(`invalid <位置>: must …`);k6 腳本以替身模組與虛擬時鐘執行(`test/tools/k6Stub.mjs`:`stay` 之發送時刻、`{{鍵}}`、兩個失敗比例、印出之文字);真 k6 之 4 案(1 位虛擬使用者 1 趟) |
 | R13 | `unit-report.test.mjs`、`unit-compare.test.mjs` | fixtures 在 `test/fixtures/run`(唯讀,有雜湊快照);級距不完整/損毀/排序/零門檻/邊界 |
 | 擷取 | `unit-capture.test.mjs` | 實擷需受管之 headless shell(`await wpw.ensureChromium()` 取得);事件處理用假瀏覽器(階段歸屬、事件錯誤、排空、fpBase);各鍵之嚴格讀取(先於啟動瀏覽器、起子行程與寫檔);瀏覽器介面之錯誤(固定文字加錯誤碼、`cause`) |
+| R21 | `unit-fmt`、`unit-report`、`unit-compare`、`unit-k6Scenario`、`unit-config`、`unit-WScanStressFake` | 名為 `constructor`、`toString` 等之分組、計時、行程、session 鍵;`meta.json`、`sys.json`、`summary.json` 各層形狀不合;公開輔助函數之必須參數 |
+| R22 | `unit-capBody.test.mjs`、`unit-capture.test.mjs` | 頁面腳本(以替身之 `XMLHttpRequest` 執行)、暫存表之認領、取用、釋放、清空;兩份文件與框架之實擷;釋放後無殘留;排空之等候數與請求數成正比 |
 | R16 | `unit-pwOnly.test.mjs`、`unit-capture.test.mjs` | 無直接匯入 playwright/playwright-core 與 `package.json` 宣告;預設啟動點經 w-playwright(`setBrowserTypeForTest` 替身,不啟動瀏覽器)、通道與執行檔轉傳、注入、缺檔 `E_BROWSER_MISSING` |
 | R17 | `unit-dateTime.test.mjs` | 結果資料夾時間段與 `meta.time`(多時區、邊界、單一時刻、時間無法表示之拒絕)、清單工具之預設查得日 |
 | R14 | `unit-binManifest.test.mjs`、`api-ensureBins.test.mjs`、`unit-genBinManifest.test.mjs`、`unit-WScanStress.test.mjs` | 清單與打包(T1/T2)、取得(T3~T8)、主函數接線、更新工具、真 k6 經鏡像實跑 |
@@ -128,3 +132,5 @@
   ①`mode` 非 `'level'`、`'smoke'` 即拒(原非 `'smoke'` 一律當 `'level'`,打錯字會全量施壓).②嚴格鍵之 `invalid opt.<鍵>: must be <描述>` 訊息取代原繁體中文訊息(含回顯輸入值者);`capture` 之函數鍵給了而非函數或讀取拋錯即拒.③物件參數與 JSON 內容改 `isPlainObj`:類別實例(含有 `toJSON` 者)、`Map` 作 `gate`、`procPorts`、情境欄位、`getSessions` 元素者改為拒絕;`labels`、`meta` 之類別實例視為未給.④`gate` 子鍵 `null`/`undefined` 改取預設(原拒).⑤錯誤與主控台訊息移除輸入值與使用者路徑.⑥非 Windows 即拒(`operating system is not windows`),先於下載與寫檔.有效設定之行為、結果檔格式與名稱不變(`normOpt` 28 組與假 k6 4 組整輪對拍 0 差異).
 - 第 9 次(2026-12-23,ss1441b:情境訊息改 V19、`capture` 全鍵嚴格、原生錯誤改固定文字;版本未動;逐項見 README〈Breaking changes〉;詳 R03、R05、R15、R16、R19):
   ①情境之拒絕訊息由 `<位置>: …須…` 改 `invalid <位置>: must …`(接受之範圍不變);`releaseSessions` 回傳非陣列之日誌與批次檔 `k6Path` 之訊息同改.②`capture` 之 `steps`、`origins`、`interceptXhrBody`、`viewport`、`fpBase`、`diff`、`headless`、`browserChannel`、`executablePath` 給了而無效或讀取拋錯即拒(原寬鬆);`url` 非絕對網址者由 Node 原生訊息改 `invalid opt.url: must be an absolute URL`;`diffCapture` 之 `opt` 非一般物件或 `keyOf`、`skip` 非函數即拒.③瀏覽器介面之錯誤改 `<動作>失敗(<錯誤碼>)`,原始錯誤在 `cause`.④`procPorts` 之查詢失敗改 `監聽查詢失敗(netstat <原因>, powershell <原因>)`(`sys.json` 之 `error`、日誌、報告明細同;欄位不變).⑤`meta` 函數之回傳值為類別實例、陣列、字串等非一般物件者不附加(原 `isObj`,類別實例之自有屬性會併入).
+- 第 10 次(2026-12-29,sx1833,晚於 1.0.83;四件外審之修正;逐項見 README〈Breaking changes〉;詳 R03、R04、R06、R13、R18、R21、R22):
+  ①`stay` 以開始時刻加 t 秒為準發送,已超過之該秒略過(原逐秒等候並累加請求耗時).②`check.status` 所列之 4xx、5xx 不計入 `http_req_failed`;給有 `check.status` 而得所列以外之 200～399 者計入 `app_errors`(原兩比例皆不計,安全閘不動作).③`gate` 之未知子鍵、`procPorts` 之 `__proto__`、`smoke` 之無效 `levels`、無法轉為 JSON 之 `meta` 物件即拒.④`fpPending` 既有之內容不再被覆寫.⑤`{{鍵}}` 之鍵名放寬、只認自有鍵;數值之 session 值列入遮蔽,`BigInt` 可用.⑥`meta.json` 之 `meta` 以 JSON 表示寫入;預設標籤過長者改用「首級-末級-級數」.⑦(`capture.mjs`、`report.mjs`)`maskUrlDef` 逐字保留未遮蔽之部分;公開輔助函數之必須參數以 `invalid <參數>: must …` 拒絕;`loadLevel` 於 `sys.json` 形狀不合時 `sys` 為 `null`.

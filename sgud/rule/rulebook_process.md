@@ -58,3 +58,10 @@
 | `test/` 其餘、`toolg/`、`g.mjs` | 無瀏覽器啟動 | 不涉及 |
 
 - 對應測試:`unit-pwOnly.test.mjs`(盤點正則之正反例與範圍非空、無直接匯入、`package.json` 之宣告)、`unit-capture.test.mjs`〈啟動經 w-playwright(接線)〉(預設啟動點之選項含守門、通道與執行檔轉傳、注入者不經 capture 啟動且注入 `wpw.launchChromium` 者含守門、缺檔之 `E_BROWSER_MISSING`);變異(2026-11-13):改回直接引用 `playwright-core` 啟動、移除 `executablePath` 轉傳、移除 `channel` 轉傳,皆有測試轉紅.
+
+### R22 擷取之請求本體:編號於整次擷取內唯一,用完即刪,排空線性(2026-12-29,sx1833)
+
+- 內容:①頁面內攔截 `XMLHttpRequest` 之二進位本體(`capBody.mjs` 之 `initCapBody`,每份文件各執行一次,含導覽後之新文件與各框架)所加之編號 `X-Cap-Id` 為該文件之隨機前綴加序號,不得只用文件內之序號(各文件皆由 1 起算,會對到他文件之本體).②暫存表(`genCapBodies`)之本體於請求處理完(含不記錄、失敗)即刪;頁面關閉時刪除無人認領者,擷取結束即清空且不再接收;釋放後才到之本體直接丟棄.③收尾排空事件工作時依序各等一次,等候之總數與請求數成正比,不得每輪重新等候全部.④重新導向(307、308)後之請求,瀏覽器介面不提供該標頭,其本體取不到(已知限制,README 已載).⑤`initCapBody` 以原始碼送入頁面,不得引用外部變數.
+- 盤點:`grep -nE "X-Cap-Id|x-cap-id|__capBody|genCapBodies|initCapBody" src/*.mjs`(只在 `capBody.mjs`、`capture.mjs`);`grep -n "Promise.all(pending" src/*.mjs`(須無).
+- 站點全集與判準:`capture.mjs` 之 `withBody`(認領、取用、釋放)、`requestfailed`(釋放)、頁面 `close`(`prune`)、收尾(`close`)皆已套;擷取只開一個頁面,彈出之新分頁不在記錄範圍.
+- 對應:`unit-capBody.test.mjs`、`unit-capture.test.mjs`(兩份文件與框架之實擷、釋放後無殘留、排空之等候數).

@@ -5,7 +5,9 @@
 //   k6 之 stdout、stderr 印到主控台前遮蔽 session 之值; k6.log 與 report.txt 亦遮蔽;
 //   k6 version 與 k6 run 皆不開視窗; 帶給 k6 之 OUT 路徑以 '/' 分隔;
 //   opt 為 null 或 undefined 視為未給; opt 須為一般物件; session 須為物件(Map 等非物件拒收);
-//   未能釋放之 session 以原子寫入存檔(不就地改寫既有目標); 指定之 k6Path、offline 給了而無效即拒絕
+//   未能釋放之 session 以原子寫入存檔(不就地改寫既有目標): 既有檔為 JSON 陣列者接續其後, 其餘既有檔不覆寫而改存同夾加序號之新檔;
+//   可代入 {{鍵}} 之數值(含 BigInt)亦遮蔽; 情境引用而 session 沒有之鍵只提示個數; meta 以其 JSON 表示遮蔽後寫入;
+//   指定之 k6Path、offline 給了而無效即拒絕
 //
 import { strict as assert } from 'assert'
 import fs from 'fs'
@@ -279,19 +281,214 @@ describe('WScanStress: 接線(假 k6)', function () {
         assert.equal(meta.nSessions, 1)
     })
 
-    it('未能釋放之 session 以原子寫入存於 fpPending: 不就地改寫既有目標(硬連結之另一名維持原內容)', async function () {
+    it('labels 無法轉為 JSON(循環參照、BigInt): 視為未給, 照常施壓', async function () {
+        let loop = { smoke: 'ZZLB' }
+        loop.self = loop
+        for (let [label, labels] of [['loop', loop], ['big', { smoke: 'ZZLB', n: 1n }]]) {
+            let r = await wss(path.join(fd, `o-lbbad-${label}`), { scenario, mode: 'smoke', quiet: true, k6Path: fakeExe, procPorts: { smoke: 1 }, labels })
+            //規則: labels 非預期者視為未給: meta.json 之 labels 為空物件, 報告不附顯示名稱
+            assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(r.fdRun, 'meta.json'), 'utf8')).labels, {}, label)
+            assert.ok(!r.report.includes('ZZLB'), r.report)
+        }
+    })
+
+    //pendIt, 以 fpPending 跑一輪而全部 session 皆未能釋放, 回傳{ r, out }
+    let pendIt = async (fdp, fpPending, over = {}) => {
+        return await captureConsole(() => wss(path.join(fdp, 'out'), { scenario, mode: 'smoke', quiet: true, k6Path: fakeExe, fpPending, getSessions: async () => [{ token }], releaseSessions: async (ss) => ss, ...over }))
+    }
+
+    it('fpPending 之既有內容為 JSON 陣列: 本次未能釋放者接於其後; 原子寫入, 不就地改寫(硬連結之另一名維持原內容)', async function () {
         let fdp = path.join(fd, 'o7')
         fs.mkdirSync(fdp, { recursive: true })
         let other = path.join(fdp, 'other.json')
         let fpPending = path.join(fdp, 'pending.json')
-        fs.writeFileSync(other, 'ORIGINAL', 'utf8')
+        let old = JSON.stringify([{ token: 'earlier-1' }, { token: 'earlier-2' }])
+        fs.writeFileSync(other, old, 'utf8')
         fs.linkSync(other, fpPending)
-        let r = await wss(path.join(fdp, 'out'), { scenario, mode: 'smoke', quiet: true, k6Path: fakeExe, fpPending, getSessions: async () => [{ token }], releaseSessions: async (ss) => ss })
-        //規則: 未能釋放者存於 fpPending(原子寫入: 先寫暫存檔再取代目標)
-        assert.deepStrictEqual(JSON.parse(fs.readFileSync(fpPending, 'utf8')), [{ token }])
-        assert.equal(fs.readFileSync(other, 'utf8'), 'ORIGINAL')
+        let { r, out } = await pendIt(fdp, fpPending)
+        //規則: 既有檔為合法之 JSON 陣列者, 新內容接於其後一併原子寫回; 前次未處理者不遺失
+        assert.deepStrictEqual(JSON.parse(fs.readFileSync(fpPending, 'utf8')), [{ token: 'earlier-1' }, { token: 'earlier-2' }, { token }])
+        assert.equal(fs.readFileSync(other, 'utf8'), old)
+        //規則: 回傳之 pending 只含本次未能釋放者
         assert.deepStrictEqual(r.pending, [{ token }])
         assert.deepStrictEqual(fs.readdirSync(fdp).sort(), ['other.json', 'out', 'pending.json'])
+        //規則: 訊息指出實際寫入之處與接續之事
+        assert.ok(out.split('\n').includes('未能釋放 1 個, 已存於 opt.fpPending 指定之檔(接於檔內原有之 2 個之後), 請另行處理後刪除'), out)
+        //同一檔再跑一輪: 續接
+        await pendIt(fdp, fpPending, { getSessions: async () => [{ token: 'later-3' }] })
+        assert.deepStrictEqual(JSON.parse(fs.readFileSync(fpPending, 'utf8')).map((s) => s.token), ['earlier-1', 'earlier-2', token, 'later-3'])
+    })
+
+    it('fpPending 之既有內容不是 JSON 陣列: 不覆寫, 改存同夾加序號之新檔, 訊息指出實際寫入者', async function () {
+        for (let [i, old] of ['ORIGINAL', '{"a":1}', 'null', '5', '', '[{"token":"cut'].entries()) {
+            let fdp = path.join(fd, `o7x${i}`)
+            fs.mkdirSync(fdp, { recursive: true })
+            let fpPending = path.join(fdp, 'pending.v1.json')
+            fs.writeFileSync(fpPending, old, 'utf8')
+            let { r, out } = await pendIt(fdp, fpPending)
+            //規則: 內容不合格者不得覆寫, 改存同夾加序號之新檔
+            assert.equal(fs.readFileSync(fpPending, 'utf8'), old)
+            assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(fdp, 'pending.v1_2.json'), 'utf8')), [{ token }])
+            assert.deepStrictEqual(r.pending, [{ token }])
+            //規則: 訊息所指為實際寫入者, 不帶路徑(V20)
+            assert.ok(out.split('\n').includes('未能釋放 1 個, 已存於 opt.fpPending 指定之檔之同夾新檔(檔名加 _2; 原檔內容非 JSON 陣列或無法讀取, 未覆寫), 請另行處理後刪除'), out)
+            //規則: 該序號已有檔者取下一個, 亦不覆寫
+            await pendIt(fdp, fpPending, { getSessions: async () => [{ token: 'later' }] })
+            assert.deepStrictEqual(fs.readdirSync(fdp).sort(), ['out', 'pending.v1.json', 'pending.v1_2.json', 'pending.v1_3.json'])
+            assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(fdp, 'pending.v1_2.json'), 'utf8')), [{ token }])
+            assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(fdp, 'pending.v1_3.json'), 'utf8')), [{ token: 'later' }])
+        }
+    })
+
+    it('fpPending 之既有檔讀不到(被占用): 不覆寫, 改存同夾加序號之新檔', async function () {
+        let fdp = path.join(fd, 'o7busy')
+        fs.mkdirSync(fdp, { recursive: true })
+        let fpPending = path.join(fdp, 'pending.json')
+        let old = JSON.stringify([{ token: 'earlier-1' }])
+        fs.writeFileSync(fpPending, old, 'utf8')
+        let origRead = fs.readFileSync
+        let origOpen = fs.openSync
+        let n = 0
+        let busy = (orig) => function (fp, ...args) {
+            if (typeof fp === 'string' && path.basename(fp) === 'pending.json') {
+                n++
+                throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+            }
+            return orig.call(fs, fp, ...args)
+        }
+        fs.readFileSync = busy(origRead)
+        fs.openSync = busy(origOpen)
+        try {
+            await pendIt(fdp, fpPending)
+        }
+        finally {
+            fs.readFileSync = origRead
+            fs.openSync = origOpen
+        }
+        assert.ok(n > 0, '讀檔之注入未生效')
+        //規則: 讀不到者不得覆寫(內容可能為前次未處理之 session)
+        assert.equal(fs.readFileSync(fpPending, 'utf8'), old)
+        assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(fdp, 'pending_2.json'), 'utf8')), [{ token }])
+    })
+
+    it('session 之數值(含 BigInt): 主控台、k6.log、meta.json 皆遮蔽; 未能釋放者照常存檔', async function () {
+        let fdp = path.join(fd, 'o7num')
+        let fpPending = path.join(fdp, 'pending.json')
+        let id = 9988776655
+        let big = 987654321098765432n
+        let { r, out, err } = await pendIt(fdp, fpPending, { quiet: false, getSessions: async () => [{ id, big, n: 1234567 }], meta: { note: `user ${id} / ${big} / 1234567` } })
+        let log = fs.readFileSync(path.join(r.fdRun, 'smoke', 'k6.log'), 'utf8')
+        let meta = fs.readFileSync(path.join(r.fdRun, 'meta.json'), 'utf8')
+        for (let [name, t] of [['console', out + err], ['k6.log', log], ['meta.json', meta], ['report', r.report]]) {
+            //規則: 會被代入之數值(含 BigInt)以字串形式、長度 8 以上者亦列入遮蔽
+            assert.ok(!t.includes(String(id)) && !t.includes(String(big)), `${name}: ${t}`)
+        }
+        assert.ok(log.includes('id=<id>&big=<big>&n=1234567 end'), log)
+        //規則: 長度不足 8 者不遮蔽
+        assert.equal(JSON.parse(meta).note, 'user <id> / <big> / 1234567')
+        //規則: 含 BigInt 之 session 照常交給 k6 與存檔(以字串形式)
+        assert.deepStrictEqual(JSON.parse(fs.readFileSync(fpPending, 'utf8')), [{ id, big: String(big), n: 1234567 }])
+    })
+
+    it('情境引用而 session 沒有之 {{鍵}}: 提示一次, 只列個數, 不列鍵名與值', async function () {
+        let q = (url, o = {}) => ({ name: 'q', url: `http://127.0.0.1:1/${url}`, ...o })
+        let sc = {
+            phases: [
+                { kind: 'requests', steps: [[q('{{token}}'), q('{{ZZNONE a}}', { headers: { h: '{{ZZNONE-b}}' } })], [q('{{ZZNONE a}}')]] },
+                { kind: 'stay', sec: 1, ticks: [{ every: 1, reqs: [q('x', { body: { text: '{{ZZNONE.c}}{{constructor}}' } })] }] },
+            ],
+        }
+        let a = await captureConsole(() => wss(path.join(fd, 'o-miss'), { scenario: sc, mode: 'smoke', quiet: true, k6Path: fakeExe, getSessions: async () => [{ token }] }))
+        //規則: session 沒有之鍵維持原字面送出, 另以提示列出不重複之個數(只看自有鍵)
+        assert.deepStrictEqual(a.out.split('\n').filter((s) => s.includes('{{')), ['情境引用而 session 未提供之 {{鍵}} 共 4 個, 該處以原字面送出'])
+        assert.ok(!a.out.includes('ZZNONE'), a.out)
+        //規則: 只缺 1 個亦提示
+        let c = await captureConsole(() => wss(path.join(fd, 'o-miss1'), { scenario: { phases: [{ kind: 'requests', steps: [[q('{{ZZNONE}}')]] }] }, mode: 'smoke', quiet: true, k6Path: fakeExe, getSessions: async () => [{ token }] }))
+        assert.deepStrictEqual(c.out.split('\n').filter((s) => s.includes('{{')), ['情境引用而 session 未提供之 {{鍵}} 共 1 個, 該處以原字面送出'])
+        //規則: 全部都有者不提示
+        let b = await captureConsole(() => wss(path.join(fd, 'o-miss2'), { scenario: { phases: [{ kind: 'requests', steps: [[q('{{token}}')]] }] }, mode: 'smoke', quiet: true, k6Path: fakeExe, getSessions: async () => [{ token }] }))
+        assert.ok(!b.out.includes('{{'), b.out)
+    })
+
+    it('meta: Date、Buffer 與帶 toJSON 者以其 JSON 表示寫入, 其中之 session 值照樣遮蔽', async function () {
+        let at = new Date(1700000000000)
+        class V {
+            toJSON() {
+                return { v: `x ${token}` }
+            }
+        }
+        let give = { at, buf: Buffer.from([1, 2]), v: new V(), list: [at], [`k ${token}`]: 1, u: undefined }
+        for (let [label, meta] of [['obj', give], ['fun', () => give], ['self', { toJSON: () => give }]]) {
+            let r = await wss(path.join(fd, `o-mj-${label}`), { scenario, mode: 'smoke', quiet: true, k6Path: fakeExe, getSessions: async () => [{ token }], meta })
+            let m = JSON.parse(fs.readFileSync(path.join(r.fdRun, 'meta.json'), 'utf8'))
+            //規則: 先取 meta 之 JSON 表示再遮蔽: 日期為 ISO 字串, 帶 toJSON 者依其結果, 鍵與字串值皆遮蔽
+            assert.equal(m.at, at.toISOString(), label)
+            assert.deepStrictEqual(m.buf, { type: 'Buffer', data: [1, 2] })
+            assert.deepStrictEqual(m.v, { v: 'x <token>' })
+            assert.deepStrictEqual(m.list, [at.toISOString()])
+            assert.equal(m['k <token>'], 1)
+            //規則: 本套件自己之欄位仍在
+            assert.equal(m.nSessions, 1)
+            assert.deepStrictEqual(m.levels, [1])
+        }
+    })
+
+    it('meta 函數之回傳值無法轉為 JSON: 於施壓前 reject, session 已釋放, 清單檔已刪', async function () {
+        let loop = {}
+        loop.self = loop
+        for (let [label, v] of [['loop', loop], ['big', { a: 1n }]]) {
+            let released = 0
+            tap.calls.length = 0
+            let fdo = path.join(fd, `o-mbad-${label}`)
+            let err = await wss(fdo, {
+                scenario,
+                mode: 'smoke',
+                quiet: true,
+                k6Path: fakeExe,
+                getSessions: async () => [{ token }],
+                releaseSessions: async () => {
+                    released++
+                    return []
+                },
+                meta: () => v,
+            }).then(() => null, (e) => e)
+            //規則: 由函數產生者依取得 session 後之失敗處置: reject 且已釋放, 尚未施壓
+            assert.ok(err instanceof Error, label)
+            assert.equal(released, 1)
+            assert.ok(!tap.calls.some((c) => c.args[0] === 'run'), label)
+            assert.ok(!fs.existsSync(path.join(fdo, fs.readdirSync(fdo)[0], '.manifest.json')))
+        }
+    })
+
+    it('procPorts、labels 之鍵為 constructor 等內建屬性名: 照常記錄與顯示', async function () {
+        let r = await wss(path.join(fd, 'o-ctor'), { scenario, mode: 'smoke', quiet: true, k6Path: fakeExe, procPorts: { constructor: 1, toString: 1 }, labels: { toString: '服務乙' } })
+        let sys = JSON.parse(fs.readFileSync(path.join(r.fdRun, 'smoke', 'sys.json'), 'utf8'))
+        //規則: 該鍵寫入 sys.json(查無監聽者為 null)與 meta.json
+        assert.deepStrictEqual(Object.entries(sys.procBefore), [['constructor', null], ['toString', null]])
+        assert.deepStrictEqual(Object.entries(sys.procAfter), [['constructor', null], ['toString', null]])
+        assert.deepStrictEqual(Object.entries(JSON.parse(fs.readFileSync(path.join(r.fdRun, 'meta.json'), 'utf8')).procPorts), [['constructor', 1], ['toString', 1]])
+        //規則: 顯示名稱只取 labels 之自有鍵, 未給者以鍵名列出
+        assert.ok(!/native code|\[object/.test(r.report), r.report)
+        assert.ok(r.report.includes('constructor') && r.report.includes('服務乙'), r.report)
+    })
+
+    it('未給 label 而級數很多: 結果資料夾名改用「首級-末級-級數」, 不因名稱過長而失敗', async function () {
+        let fdo = path.join(fd, 'o-longlb')
+        let names = []
+        let levels = [...new Array(120)].map((_, i) => i + 1)
+        await assert.rejects(wss(fdo, {
+            scenario,
+            levels,
+            quiet: true,
+            k6Path: fakeExe,
+            getSessions: async () => {
+                names = fs.readdirSync(fdo)
+                throw new Error('stop here')
+            },
+        }), /stop here/)
+        //規則: 級距相接逾 100 字元者, 標籤改用「首級-末級-級數」
+        assert.equal(names.length, 1)
+        assert.match(names[0], /^\d{4}-\d{2}-\d{2}_\d{4}_1-120-120$/)
     })
 
     it('fpPending 無法寫入(為資料夾): 改存結果資料夾', async function () {
@@ -1006,9 +1203,14 @@ describe('WScanStress: 嚴格讀取、平台與去值(假 k6)', function () {
             ['gap', 'ZZMARKER', 'invalid opt.gap: must be a non-negative number'],
             ['batchPerHost', 'ZZMARKER', 'invalid opt.batchPerHost: must be a positive integer'],
             ['gate', 'ZZMARKER', 'invalid opt.gate: must be a readable object'],
+            ['gate', { ZZMARKER: 1 }, 'invalid opt.gate: must only have keys failRate, appErrRate, p95Ms, timeout, nameP95Ms'],
+            ['meta', { a: 1n }, 'invalid opt.meta: must be an object that can be converted to JSON'],
+            ['meta', Object.assign([{}].map((o) => Object.assign(o, { ZZMARKER: o }))[0]), 'invalid opt.meta: must be an object that can be converted to JSON'],
+            ['meta', { toJSON: () => 'ZZMARKER' }, 'invalid opt.meta: must be an object that can be converted to JSON'],
             ['label', 'ZZMARKER/x', /^invalid opt\.label: must be a single folder name/],
             ['fpPending', 'ZZMARKER\u0000', /^invalid opt\.fpPending: must not contain a NUL character$/],
             ['procPorts', 'ZZMARKER', 'invalid opt.procPorts: must be a readable object'],
+            ['procPorts', JSON.parse('{"__proto__":8090}'), 'invalid opt.procPorts: must not have a key named __proto__'],
             ['k6Path', ['ZZMARKER'], 'invalid opt.k6Path: must be a string'],
             ['offline', 'ZZMARKER', 'invalid opt.offline: must be a boolean'],
             ['buildScenario', 'ZZMARKER', 'invalid opt.buildScenario: must be a function'],
@@ -1017,7 +1219,9 @@ describe('WScanStress: 嚴格讀取、平台與去值(假 k6)', function () {
             ['scenario', 'ZZMARKER', 'invalid scenario: must be an object'],
         ]
         for (let [key, v, msg] of bad) await rejects({ [key]: v }, msg, key)
-        for (let [key] of bad) {
+        //規則: smoke 時給了之 levels 亦照同一規則檢核
+        await rejects({ mode: 'smoke', levels: [1, 'ZZMARKER'] }, 'invalid opt.levels[1]: must be a positive integer', 'smoke levels')
+        for (let key of new Set(bad.map((b) => b[0]).filter((k) => k !== 'meta'))) {
             let o = {}
             Object.defineProperty(o, key, {
                 enumerable: true,
@@ -1049,9 +1253,9 @@ describe('WScanStress: 嚴格讀取、平台與去值(假 k6)', function () {
                 releaseSessions: async (ss) => ss,
             })
         })
-        //假 k6 把收到之 OUT 路徑印到 stdout(真 k6 之彙總路徑非本套件之訊息), 排除該列
-        let mine = (out + err).split('\n').filter((s) => !s.startsWith('OUT=')).join('\n')
-        //規則: 主控台不帶使用者路徑, 以參數名定位(dspec V20)
+        let mine = out + err
+        //規則: 主控台之完整輸出(含 k6 之輸出, 不排除任何列)不帶使用者路徑, 以參數名定位(dspec V20)
+        assert.equal(mine.split('\n').filter((s) => /^ +script: .+k6Scenario\.js$/.test(s)).length, 1, mine)
         assert.ok(!mine.includes('ZZMARKER'), mine)
         assert.ok(mine.includes('已存於 opt.fpPending 指定之檔'), mine)
         assert.ok(mine.includes('資料夾: (路徑見回傳值之 fdRun)'), mine)
@@ -1073,7 +1277,7 @@ describe('WScanStress: 嚴格讀取、平台與去值(假 k6)', function () {
             getSessions: async () => [{ n: 'v' }],
             releaseSessions: async (ss) => ss,
         }))
-        let mine = out.split('\n').filter((s) => !s.startsWith('OUT=')).join('\n')
+        let mine = out
         //規則: 存檔失敗之訊息不帶路徑, 改存結果資料夾內
         assert.ok(mine.includes('未能釋放之 session 無法存於 opt.fpPending 指定之檔: '), mine)
         assert.ok(mine.includes('已存於結果資料夾之 sessions_pending.json'), mine)

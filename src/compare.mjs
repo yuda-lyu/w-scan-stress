@@ -5,7 +5,7 @@ import chkPath from 'wsemi/src/chkPath.mjs'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import { GATE_METRICS } from './config.mjs'
 import { namesOf, timersOf, readSummary } from './report.mjs'
-import { g, ms, pad, padL } from './fmt.mjs'
+import { labelOf, thsOf, g, ms, pad, padL } from './fmt.mjs'
 
 
 const uniq = (a, b) => [...new Set([...a, ...b])]
@@ -83,7 +83,7 @@ export function buildCompare(fpA, fpB, opt = {}) {
         for (const s of ['med', 'p(95)', 'max']) {
             const a = g(A, t, s)
             const b = g(B, t, s)
-            p(pad(`${labels[t] || t} ${s}`, 20) + padL(ms(a), 12) + padL(ms(b), 12) + '   ' + ratio(a, b, true))
+            p(pad(`${labelOf(labels, t) || t} ${s}`, 20) + padL(ms(a), 12) + padL(ms(b), 12) + '   ' + ratio(a, b, true))
         }
     }
     p()
@@ -91,38 +91,33 @@ export function buildCompare(fpA, fpB, opt = {}) {
     const names = uniq(namesOf(A), namesOf(B))
     p('=== 各分組 p95 ===')
     p(pad('分組', 20) + padL(labA, 12) + padL(labB, 12) + '   對照')
-    const none = (v) => !v || !v.count
     for (const n of names) {
         const k = `http_req_duration{name:${n}}`
-        const av = A[k] && A[k].values
-        const bv = B[k] && B[k].values
-        if (none(av) && none(bv)) continue
-        if (none(av) || none(bv)) {
-            p(pad(n, 20) + padL(none(av) ? '(未發出)' : ms(av['p(95)']), 12) + padL(none(bv) ? '(未發出)' : ms(bv['p(95)']), 12) + '   (無法對照)')
+        const [av, bv] = [A, B].map((m) => g(m, k, 'count') ? { p95: g(m, k, 'p(95)') } : null) //未發出者為 null
+        if (!av && !bv) continue
+        if (!av || !bv) {
+            p(pad(n, 20) + padL(av ? ms(av.p95) : '(未發出)', 12) + padL(bv ? ms(bv.p95) : '(未發出)', 12) + '   (無法對照)')
             continue
         }
-        p(pad(n, 20) + padL(ms(av['p(95)']), 12) + padL(ms(bv['p(95)']), 12) + '   ' + ratio(av['p(95)'], bv['p(95)'], true))
+        p(pad(n, 20) + padL(ms(av.p95), 12) + padL(ms(bv.p95), 12) + '   ' + ratio(av.p95, bv.p95, true))
     }
     p()
 
     p('=== 門檻 ===')
     for (const n of names) {
         const k = `http_req_duration{name:${n}}`
-        const ta = A[k] && A[k].thresholds ? Object.values(A[k].thresholds)[0] : null
-        const tb = B[k] && B[k].thresholds ? Object.values(B[k].thresholds)[0] : null
+        const [ta, tb] = [A, B].map((m) => thsOf(m, k)[0])
         if (!ta || !tb) continue //任一方無門檻結果(如該分組未發出)無法對照, 不判為改善或退步
-        const sa = ta.ok ? '✓' : '✗'
-        const sb = tb.ok ? '✓' : '✗'
+        const sa = ta[1].ok ? '✓' : '✗'
+        const sb = tb[1].ok ? '✓' : '✗'
         if (sa === sb) continue
         p(`  ${pad(n, 20)} ${labA}=${sa}  ${labB}=${sb}  ${sa === '✗' && sb === '✓' ? '<= 已改善' : '<= 已退步'}`)
     }
     for (const k of GATE_METRICS) {
-        const ta = A[k] && A[k].thresholds
-        const tb = B[k] && B[k].thresholds
-        if (!ta || !tb) continue
-        for (const t of Object.keys(ta)) {
-            if (!tb[t]) continue
-            p(`  安全閘 ${pad(k + ' ' + t, 34)} ${labA}=${ta[t].ok ? '未觸發' : '觸發'}  ${labB}=${tb[t].ok ? '未觸發' : '觸發'}`)
+        const tb = new Map(thsOf(B, k))
+        for (const [t, r] of thsOf(A, k)) {
+            if (!tb.has(t)) continue
+            p(`  安全閘 ${pad(k + ' ' + t, 34)} ${labA}=${r.ok ? '未觸發' : '觸發'}  ${labB}=${tb.get(t).ok ? '未觸發' : '觸發'}`)
         }
     }
     return out.join('\n')

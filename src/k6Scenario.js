@@ -9,21 +9,25 @@ import { Rate, Trend } from 'k6/metrics'
 //不引用網路上之函式庫, 可於無外網之環境執行
 //
 //清單檔(MANIFEST, 由 WScanStress 寫入, 結束即刪): { sessions: [{ <變數>: <值> }], scenario }
-//  sessions: 每位虛擬使用者之變數(第 i 位取 sessions[(i - 1) % 長度]), 以 {{變數}} 代入請求之網址、標頭與文字本體
+//  sessions: 每位虛擬使用者之變數(第 i 位取 sessions[(i - 1) % 長度]), 以 {{變數}} 代入請求之網址、標頭與文字本體;
+//            變數名為大括號以外之任意字元(前後空白不修剪), 只認 session 之自有鍵, 無此鍵者維持原字面
 //  scenario: {
 //    bodies: { <鍵>: <base64> },                 共用之二進位本體
 //    bodiesPerVu: { <鍵>: [<base64>, ...] },     各虛擬使用者各自之二進位本體(第 i 位取第 (i - 1) % 長度 個)
 //    phases: [                                    每位虛擬使用者每趟依序執行
 //      { kind: 'requests', name, timer, steps: [[req, ...], ...] },  steps 依序執行, 同一步之請求並行(http.batch); timer 給予時記錄本階段所需之時間(Trend)與是否全部成功(Rate <timer>_ok)
-//      { kind: 'stay', name, sec, ticks: [{ every, reqs: [req, ...] }] },  停留 sec 秒(sec、every 為正整數), 第 t 秒時發出 t 可被 every 整除之 ticks 之請求; 逐秒執行(先 sleep 1 秒再發出), 請求耗時亦計入停留時間
+//      { kind: 'stay', name, sec, ticks: [{ every, reqs: [req, ...] }] },  停留 sec 秒(sec、every 為正整數), 於開始後第 t 秒發出 t 可被 every 整除之 ticks 之請求(以開始時刻加 t 秒為準, 不累加請求耗時);
+//                                                                        輪到某秒時已超過該秒者, 該秒之請求略過不補發; 總時間為 sec 秒加最後一次請求之餘下時間
 //      { kind: 'sleep', sec },
 //    ],
 //  }
 //  req: { name, method, url, headers, body, check }
 //    name: 分組名稱(k6 之 name 標籤, 報告依此分列)
 //    body: 無 | { ref: <bodies 之鍵> } | { refPerVu: <bodiesPerVu 之鍵> } | { text: <文字, 可含 {{變數}}> }
-//    check: { status: [200], header: { name, equals }, json: [{ path, equals }] }(equals 必須給), 狀態碼不符計入 http_req_failed 之外另計檢核失敗,
-//           狀態碼符合而標頭或 JSON 內容不符者計入 app_errors(內容檢核失敗)
+//    check: { status: [200], header: { name, equals }, json: [{ path, equals }] }(equals 必須給)
+//           k6 以狀態碼 200～399 及 check.status 所列者為成功, 其餘(含連線失敗)計入 http_req_failed(連線失敗);
+//           狀態碼不符而未計入 http_req_failed 者(如預期 201 而得 200), 以及狀態碼符合而標頭或 JSON 內容不符者, 計入 app_errors(內容檢核失敗);
+//           故給有 check.status 者, 每一筆不符之回應恰使兩比例之一增加; 未給 check.status 者以 [200] 檢核, 得其他 2xx、3xx 只計檢核失敗(checks), 不計入兩比例
 //
 //環境變數: MANIFEST(必填)、MODE(level|smoke)、VUS、RAMP、DUR、BATCH_PER_HOST、GATE_FAIL、GATE_APP、GATE_P95_MS、NAME_P95_MS、TIMEOUT、OUT(summary.json 之路徑)
 
@@ -41,11 +45,11 @@ let TIMEOUT = __ENV.TIMEOUT || '60s'
 let mf = JSON.parse(open(__ENV.MANIFEST))
 let SESSIONS = mf.sessions || [{}]
 let SC = mf.scenario
-let BODIES = {}
+let BODIES = Object.create(null)
 for (let k in (SC.bodies || {})) {
     BODIES[k] = encoding.b64decode(SC.bodies[k], 'std')
 }
-let BODIES_PER_VU = {}
+let BODIES_PER_VU = Object.create(null)
 for (let k in (SC.bodiesPerVu || {})) {
     BODIES_PER_VU[k] = SC.bodiesPerVu[k].map((b) => encoding.b64decode(b, 'std'))
 }
@@ -106,11 +110,27 @@ for (let t in timers) {
 //vuIndex, 本虛擬使用者之序(自 0 起)
 let vuIndex = () => exec.vu.idInTest - 1
 
-//fill, 以本虛擬使用者之 session 代入 {{變數}}
+//hasOwn, 物件是否有該自有鍵(以外來文字為鍵查表者須先確認, 否則會讀到 constructor 等繼承之成員)
+let hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k)
+
+//fill, 以本虛擬使用者之 session 代入 {{變數}}(寫法須與 scenario.mjs 之 VAR_RE 一致)
 let fill = (s) => {
     if (typeof s !== 'string') return s
     let ss = SESSIONS[vuIndex() % SESSIONS.length]
-    return s.replace(/\{\{(\w+)\}\}/g, (m, k) => (ss[k] === undefined ? m : String(ss[k])))
+    return s.replace(/\{\{([^{}]+)\}\}/g, (m, k) => (hasOwn(ss, k) ? String(ss[k]) : m))
+}
+
+//isOkStatus, k6 預設視為成功之狀態碼
+let isOkStatus = (v) => v >= 200 && v <= 399
+
+//callbackOf, 有給 check.status 且含 200～399 以外者, 使 k6 把所列之狀態碼亦視為成功(只放寬不收緊), 不計入 http_req_failed
+let callbacks = {}
+let callbackOf = (r) => {
+    let sts = ((r.check && r.check.status) || []).filter((v) => !isOkStatus(v))
+    if (sts.length === 0) return {}
+    let k = sts.join(',')
+    if (!callbacks[k]) callbacks[k] = http.expectedStatuses({ min: 200, max: 399 }, ...sts)
+    return { responseCallback: callbacks[k] }
 }
 
 //needBody, 檢核需讀回應本體者(JSON 內容)
@@ -129,28 +149,27 @@ let toK6 = (r) => {
         body = arr[vuIndex() % arr.length]
     }
     if (r.body && r.body.text !== undefined) body = fill(r.body.text)
-    return [r.method || 'GET', fill(r.url), body, { headers, tags: { name: r.name }, responseType: needBody(r) ? 'text' : 'none', timeout: TIMEOUT }]
+    return [r.method || 'GET', fill(r.url), body, { headers, tags: { name: r.name }, responseType: needBody(r) ? 'text' : 'none', timeout: TIMEOUT, ...callbackOf(r) }]
 }
 
 //getPath, 取 JSON 之欄位(以 . 分隔)
-let getPath = (o, p) => String(p).split('.').reduce((a, k) => (a === null || a === undefined ? undefined : a[k]), o)
+let getPath = (o, p) => String(p).split('.').reduce((a, k) => (a !== null && a !== undefined && hasOwn(a, k) ? a[k] : undefined), o)
 
-//ckRes, 檢核回應: 狀態碼符合後再檢核標頭與 JSON 內容, 後者不符計入 app_errors
+//ckRes, 檢核回應: 狀態碼符合後再檢核標頭與 JSON 內容, 後者不符計入 app_errors; 給有 check.status 而狀態碼不符且 k6 未計入 http_req_failed 者亦計入 app_errors
 let ckRes = (r, res) => {
     let c = r.check || {}
     let sts = c.status || [200]
     if (!sts.includes(res.status)) {
-        appErrors.add(false) //狀態碼不符屬連線或服務之失敗, 不計為內容檢核失敗(分母仍計入, 使比例以全部回應為準)
+        //所列以外之狀態碼, k6 只以 200～399 為成功; 已計入 http_req_failed 者不重複計為內容檢核失敗(分母仍計入, 使比例以全部回應為準);
+        //未給 check.status 者(以 [200] 檢核)得其他 2xx、3xx 只計檢核失敗, 不計入兩比例
+        appErrors.add(c.status !== undefined && isOkStatus(res.status))
         return false
     }
     let ok = true
     if (c.header) {
-        let v = res.headers[c.header.name]
-        if (v === undefined) {
-            let kl = Object.keys(res.headers).find((k) => k.toLowerCase() === String(c.header.name).toLowerCase())
-            v = kl ? res.headers[kl] : undefined
-        }
-        ok = ok && v === c.header.equals
+        let keys = Object.keys(res.headers)
+        let k = keys.includes(c.header.name) ? c.header.name : keys.find((x) => x.toLowerCase() === c.header.name.toLowerCase())
+        ok = ok && k !== undefined && res.headers[k] === c.header.equals
     }
     if (c.json && c.json.length > 0) {
         let j = null
@@ -196,8 +215,12 @@ export default function () {
         }
         else if (ph.kind === 'stay') {
             group(ph.name || 'stay', function () {
+                let t0 = Date.now()
                 for (let t = 1; t <= ph.sec; t++) {
-                    sleep(1)
+                    //以開始時刻加 t 秒為準等候; 前面之請求耗時使此刻已超過該秒者, 該秒之請求略過不補發
+                    let wait = t0 + t * 1000 - Date.now()
+                    if (wait < 0) continue
+                    sleep(wait / 1000)
                     let reqs = []
                     for (let tk of ph.ticks) {
                         if (t % tk.every === 0) reqs.push(...tk.reqs)
@@ -213,9 +236,9 @@ export default function () {
 }
 
 export function handleSummary(data) {
-    //彙總只存 JSON(OUT 為該級 summary.json 之路徑), 文字報告由 WScanStress 產製
+    //彙總只存 JSON(OUT 為該級 summary.json 之路徑), 文字報告由 WScanStress 產製; 印出者只帶檔名, 不帶路徑
     return {
-        stdout: `summary => ${__ENV.OUT}\n`,
+        stdout: 'summary => summary.json\n',
         [__ENV.OUT || './summary.json']: JSON.stringify(data, null, 1),
     }
 }

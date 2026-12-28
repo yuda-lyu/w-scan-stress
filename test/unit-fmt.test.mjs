@@ -4,7 +4,7 @@
 // 對應規則(sgud/rule/rulebook.md 之 R20⑥、README 〈報告與對照〉): 毫秒值 1 秒以上以秒表示, 其餘以毫秒表示, 無值為 -; 欄位對齊以補空白
 //
 import { strict as assert } from 'assert'
-import { g, ms, pad, padL } from '../src/fmt.mjs'
+import { own, isNum, objOf, labelOf, thsOf, g, ms, pad, padL } from '../src/fmt.mjs'
 
 
 describe('fmt: 毫秒值之文字', function () {
@@ -65,8 +65,47 @@ describe('fmt: 補空白與取彙總值', function () {
         //規則: 缺指標、指標無 values 皆為 null(不拋錯)
         assert.equal(g(m, 'none', 'count'), null)
         assert.equal(g(m, 'noValues', 'count'), null)
-        //規則: 有指標而缺該統計者為 undefined(原樣取值, 呼叫端以 || 0 或 ms() 處理)
-        assert.equal(g(m, 'http_reqs', 'p(95)'), undefined)
+        //規則: 有指標而缺該統計者亦為 null
+        assert.equal(g(m, 'http_reqs', 'p(95)'), null)
+    })
+
+    it('g: 各層形狀不符(彙總為外來檔案)或非有限數字者為 null, 不拋錯; 只看自有鍵', function () {
+        //規則: 逐層取值, 任一層不是物件即為無值
+        for (let m of [{ a: null }, { a: 5 }, { a: [] }, { a: { values: null } }, { a: { values: 'x' } }, { a: { values: [1] } }, null, undefined, 'x']) {
+            assert.equal(g(m, 'a', 'count'), null, JSON.stringify(m))
+        }
+        //規則: 非有限數字(字串、物件、布林)不作為數值使用
+        for (let v of ['7', {}, true, null, NaN, Infinity]) assert.equal(g({ a: { values: { count: v } } }, 'a', 'count'), null, String(v))
+        //規則: 不讀繼承之成員
+        assert.equal(g({}, 'constructor', 'length'), null)
+        assert.equal(g({ a: { values: {} } }, 'a', 'constructor'), null)
+    })
+
+    it('thsOf: 門檻結果 [式, 結果] 之陣列, 形狀不符者不列', function () {
+        let ok = { ok: true }
+        //規則: 依原順序列出; 無門檻、形狀不符者為空陣列
+        assert.deepStrictEqual(thsOf({ a: { thresholds: { 'p<1': ok, 'p<2': null, 'p<3': 5 } } }, 'a'), [['p<1', ok]])
+        for (let m of [{}, { a: null }, { a: {} }, { a: { thresholds: null } }, { a: { thresholds: 'xy' } }, { a: { thresholds: [ok] } }]) {
+            assert.deepStrictEqual(thsOf(m, 'a'), [], JSON.stringify(m))
+        }
+        assert.deepStrictEqual(thsOf({}, 'constructor'), [])
+    })
+
+    it('labelOf: 顯示名稱只取自有鍵之文字或數字, 其餘為空字串', function () {
+        //規則: 未給、繼承之成員、非文字者皆視為未給
+        let lb = { a: '甲', n: 5, z: '', o: { x: 1 }, r: ['x'], u: null, b: true }
+        assert.deepStrictEqual(['a', 'n', 'z', 'o', 'r', 'u', 'b', 'none', 'constructor'].map((k) => labelOf(lb, k)), ['甲', '5', '', '', '', '', '', '', ''])
+        for (let v of [null, undefined, 5, []]) assert.equal(labelOf(v, 'a'), '', String(v))
+    })
+
+    it('own、isNum、objOf: 只取自有鍵; 有限數字; 非一般物件為空物件', function () {
+        //規則: 以外來文字為鍵查表者只取自有鍵, 不讀 toString 等繼承之成員; o 非物件不拋錯
+        assert.deepStrictEqual([own({ a: 1 }, 'a'), own({ a: 1 }, 'b'), own({}, 'toString'), own(null, 'a'), own(undefined, 'a')], [1, undefined, undefined, undefined, undefined])
+        assert.equal(own({ toString: 'x' }, 'toString'), 'x')
+        assert.deepStrictEqual([0, -1.5, '1', NaN, Infinity, null].map(isNum), [true, true, false, false, false, false])
+        let o = { a: 1 }
+        assert.equal(objOf(o), o)
+        assert.deepStrictEqual([null, undefined, [1], 'x', 5].map(objOf), [{}, {}, {}, {}, {}])
     })
 
 })

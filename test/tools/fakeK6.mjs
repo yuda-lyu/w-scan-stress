@@ -2,7 +2,7 @@
 //   version : 印版本後結束
 //   run     : stdout 印一列(值被切在兩塊之間), 兩塊之間 stderr 印一列 Request Failed(值經兩層跳脫, 同 k6 之 logrus 輸出),
 //             stdout 最後印一段無換行之尾列; OUT 給予時寫一份安全閘全通過之 summary.json
-// 另把收到之 OUT 記於 stdout 首列, 供斷言路徑之分隔字元
+// stdout 首列為真 k6 自己固定印出之腳本位置(k6 v2.4.0 實測), 供主控台之完整輸出檢查
 import fs from 'node:fs'
 
 
@@ -15,7 +15,7 @@ else {
     const mf = JSON.parse(fs.readFileSync(process.env.MANIFEST, 'utf8'))
     const ss = mf.sessions[0]
     const entries = Object.entries(ss)
-    process.stdout.write(`OUT=${process.env.OUT || ''}\n`)
+    process.stdout.write(`        script: ${args[1]}\n`)
     const all = entries.map(([k, v]) => `${k}=${v}`).join('&')
     const half = Math.floor(all.length / 2)
     const wait = () => new Promise((resolve) => setTimeout(resolve, 100))

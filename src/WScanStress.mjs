@@ -12,7 +12,7 @@
 // 僅支援 Windows(k6 之 Windows 版; 依埠找行程經 wsemi 之 execProcessPortPids(netstat、Get-NetTCPConnection), 行程之資源經 wsemi 之 execProcessList 取得)。
 import fs from 'node:fs'
 import os from 'node:os'
-import { join, resolve, basename } from 'node:path'
+import { join, resolve, basename, parse } from 'node:path'
 import date2str from 'wsemi/src/date2str.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
@@ -22,20 +22,53 @@ import delay from 'wsemi/src/delay.mjs'
 import fsWriteTextAtomic from 'wsemi/src/fsWriteTextAtomic.mjs'
 import fsDeleteFileSafe from 'wsemi/src/fsDeleteFileSafe.mjs'
 import fsExists from 'wsemi/src/fsExists.mjs'
+import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
 import getClearPathName from 'wsemi/src/getClearPathName.mjs'
 import { normOpt } from './config.mjs'
 import ensureBins from './ensureBins.mjs'
-import { validateScenario, summarizeScenario, collectSecrets, maskSecrets, maskDeep, maskFile, releaseAll, writeError, errReason } from './scenario.mjs'
+import { validateScenario, summarizeScenario, countMissingKeys, stringifySessions, collectSecrets, maskSecrets, maskDeep, maskFile, releaseAll, writeError, errReason } from './scenario.mjs'
 import { locateK6Script, k6Version, runK6, gateTriggered } from './k6.mjs'
 import { snapProcs, listSnapErrors, startSampler } from './procStat.mjs'
 import { buildReport } from './report.mjs'
+import { objOf } from './fmt.mjs'
+
+
+//jsonOf, 值之JSON表示(Date為ISO字串, 帶toJSON者依其結果); 無法轉為JSON(循環參照、BigInt、取值拋錯)或無JSON表示者回null
+const jsonOf = (v) => {
+    try {
+        return JSON.parse(JSON.stringify(v))
+    }
+    catch {
+        return null
+    }
+}
+
+
+/**
+ * 決定未能釋放之session之存檔內容與位置，既有檔案之內容不遺失
+ *
+ * 檔案不存在者直接寫入；內容為JSON陣列者新內容接於其後；內容不合格或讀不到者不覆寫，改存同夾加序號之新檔(<檔名>_2<副檔名>起，取第一個不存在者)；為資料夾者照原路徑寫入而失敗，由呼叫端改存下一個目標
+ *
+ * @param {String} fp 輸入存檔路徑字串
+ * @param {Array} pending 輸入未能釋放之session陣列
+ * @returns {Object} 回傳{fp,rows,note}，note為附於日誌之說明(不帶路徑)
+ */
+const planPending = (fp, pending) => {
+    const r = fsReadJson(fp)
+    if (r.state === 'missing' || r.error?.code === 'EISDIR') return { fp, rows: pending, note: '' }
+    if (Array.isArray(r.success)) return { fp, rows: [...r.success, ...pending], note: `(接於檔內原有之 ${r.success.length} 個之後)` }
+    const { dir, name, ext } = parse(fp)
+    let i = 2
+    while (fsExists(join(dir, `${name}_${i}${ext}`))) i++
+    return { fp: join(dir, `${name}_${i}${ext}`), rows: pending, note: `之同夾新檔(檔名加 _${i}; 原檔內容非 JSON 陣列或無法讀取, 未覆寫)` }
+}
 
 
 /**
  * 存未能釋放之session(含session之值)，依序嘗試各目標，第一個成功者即止
  *
- * 以wsemi之fsWriteTextAtomic寫入(先寫暫存檔再取代目標，不就地改寫既有檔案；上層資料夾自動建立)
+ * 以wsemi之fsWriteTextAtomic寫入(先寫暫存檔再取代目標，不就地改寫既有檔案；上層資料夾自動建立)；既有檔案之處置見planPending
  *
  * @param {Array} pending 輸入未能釋放之session陣列
  * @param {Array} targets 輸入候選之存檔目標陣列，每項{fp,at}，fp為路徑字串，at為日誌中指稱該目標之說明(不帶路徑)
@@ -46,17 +79,19 @@ const savePending = (pending, targets, log) => {
     for (const { fp, at } of targets) {
         let ok = false
         let msg = ''
+        let pl = null
         try {
-            const r = fsWriteTextAtomic(fp, JSON.stringify(pending))
+            pl = planPending(fp, pending)
+            const r = fsWriteTextAtomic(pl.fp, stringifySessions(pl.rows))
             ok = !r.error
             msg = ok ? '' : errReason(r.error)
         }
         catch (e) {
-            msg = getErrorMessage(e) //序列化失敗(如含BigInt或循環參照); JSON.stringify 不碰檔案系統, 訊息不帶路徑
+            msg = getErrorMessage(e) //序列化失敗(如循環參照); 讀寫檔之函數不拋錯, 訊息不帶路徑
         }
         if (ok) {
-            log(`未能釋放 ${pending.length} 個, 已存於${at}, 請另行處理後刪除`)
-            return fp
+            log(`未能釋放 ${pending.length} 個, 已存於${at}${pl.note}, 請另行處理後刪除`)
+            return pl.fp
         }
         log(`未能釋放之 session 無法存於${at}: ${msg}`)
     }
@@ -70,9 +105,9 @@ const savePending = (pending, targets, log) => {
  *
  * 以k6依使用方注入之情境(請求之動線)，由多位虛擬使用者逐級增加同時在線人數施壓(封閉模型)，量測各請求分組與計時階段之回應時間，並記錄整機與指定行程之處理器、記憶體，結果與文字報告輸出至指定資料夾，僅支援Windows(非Windows之平台於任何下載、寫檔、取session之前以'operating system is not windows'拒絕，import不拋錯)
  *
- * opt只讀一般物件之自有屬性，每鍵只讀一次，undefined、null之鍵視為未給；mode、levels、ramp、dur、gap、batchPerHost、gate(及其子鍵)、label、fpPending、procPorts、k6Path、offline與情境、session之函數給了而無效或讀取拋錯即拒絕，quiet、labels、meta非預期者視為未給。拒絕訊息格式為'invalid opt.<鍵>: must …'(陣列帶索引)，訊息與主控台輸出不帶傳入之值與使用者路徑
+ * opt只讀一般物件之自有屬性，每鍵只讀一次，undefined、null之鍵視為未給；mode、levels、ramp、dur、gap、batchPerHost、gate(及其子鍵)、label、fpPending、procPorts、k6Path、offline與情境、session之函數給了而無效或讀取拋錯即拒絕，quiet、labels、meta非預期者視為未給(meta為一般物件而無法轉為JSON者即拒絕)。拒絕訊息格式為'invalid opt.<鍵>: must …'(陣列帶索引)，訊息與主控台輸出不帶傳入之值與使用者路徑
  *
- * 情境之格式見src/k6Scenario.js之說明：phases依序執行，requests階段之steps依序執行、同一步之請求並行，可設timer記錄該階段所需之時間；stay階段停留指定秒數並依every週期發出請求；請求以{{變數}}代入各虛擬使用者之session，二進位本體以base64給予(共用或各虛擬使用者各自)
+ * 情境之格式見src/k6Scenario.js之說明：phases依序執行，requests階段之steps依序執行、同一步之請求並行，可設timer記錄該階段所需之時間；stay階段停留指定秒數並依every週期發出請求(以開始時刻加t秒為準，輪到某秒時已超過該秒者略過該秒之請求)；請求以{{變數}}代入各虛擬使用者之session，二進位本體以base64給予(共用或各虛擬使用者各自)
  *
  * 須登入之系統，由使用方以opt.getSessions為每位虛擬使用者各取得登入狀態(如令牌)，結束時以opt.releaseSessions釋放(如登出)；本套件只負責代入與遮蔽，不涉及任何登入機制。取得session後任何失敗(情境格式、k6執行等)皆會釋放；opt.releaseSessions拋錯或回傳非陣列時視為全部未能釋放。執行中以Ctrl+C等方式強制終止本行程時，session不會釋放，結果資料夾內.manifest.json(含session之值)亦會留存，須自行處理
  *
@@ -83,23 +118,23 @@ const savePending = (pending, targets, log) => {
  * @param {Object} opt 輸入設定物件
  * @param {Function} [opt.buildScenario] 輸入產生情境之函數，傳入{sessions,nVus}，回傳情境物件(或其Promise)，與opt.scenario擇一給予
  * @param {Object} [opt.scenario] 輸入情境物件，與opt.buildScenario擇一給予
- * @param {Function} [opt.getSessions] 輸入取得session之函數，傳入虛擬使用者數n，回傳n個session物件(一般物件，類別實例不收)之陣列(或其Promise)，各session之字串值以{{鍵}}代入請求，預設不使用session
+ * @param {Function} [opt.getSessions] 輸入取得session之函數，傳入虛擬使用者數n，回傳n個session物件(一般物件，類別實例不收)之陣列(或其Promise)，各session之值(字串與數值，含BigInt)以{{鍵}}代入請求，鍵名可為大括號以外之任意字元(前後空白不修剪)，預設不使用session
  * @param {Function} [opt.releaseSessions] 輸入釋放session之函數，傳入session陣列，回傳未能釋放者之陣列(或其Promise，全部釋放則為空陣列)，未能釋放者存於opt.fpPending；拋錯或回傳非陣列(含未回傳值)時視為全部未能釋放
- * @param {String} [opt.fpPending] 輸入未能釋放之session之存檔路徑字串(含session之值，宜置於不入版控之處)，預設結果資料夾之sessions_pending.json；非字串、空字串、純空白或含NUL者即拒，指定之路徑無法寫入時改存結果資料夾之sessions_pending.json
+ * @param {String} [opt.fpPending] 輸入未能釋放之session之存檔路徑字串(含session之值，宜置於不入版控之處)，預設結果資料夾之sessions_pending.json；非字串、空字串、純空白或含NUL者即拒；該檔已存在且內容為JSON陣列者接於其後，內容不合格或讀不到者不覆寫而改存同夾加序號之新檔(<檔名>_2<副檔名>起)，無法寫入時改存結果資料夾之sessions_pending.json；多個行程同時寫入同一檔者不保證不互相覆蓋
  * @param {String} [opt.mode='level'] 輸入模式字串，'level'為逐級，'smoke'為1位虛擬使用者走1趟(驗證情境與系統一致)；其他值(含大小寫不同、前後空白、空字串、非字串)即拒絕，不施壓
- * @param {Array} [opt.levels=[10,25,50,75,100,150,200]] 輸入逐級之同時在線人數陣列
+ * @param {Array} [opt.levels=[10,25,50,75,100,150,200]] 輸入逐級之同時在線人數陣列(正整數，不得重複)；opt.mode為'smoke'時不使用，但給了仍照同一規則檢核，無效即拒
  * @param {String} [opt.ramp='30s'] 輸入每級之爬升時間字串(k6之時間格式，如30s、3m、1m30s)
  * @param {String} [opt.dur='3m'] 輸入每級之持續時間字串(k6之時間格式，如30s、3m、1m30s)
  * @param {Number} [opt.gap=30] 輸入級間休息秒數(非負數)；gap×1000超過計時器上限2147483647者視為未給而取預設
  * @param {Number} [opt.batchPerHost=6] 輸入同一批請求對同一主機之並行連線數
- * @param {Object} [opt.gate] 輸入安全閘與門檻之覆寫，鍵同config.mjs之GATE{failRate,appErrRate,p95Ms,timeout,nameP95Ms}，須為一般物件(類別實例、Map等不收)，子鍵為null或undefined者取預設
- * @param {String} [opt.label=''] 輸入結果資料夾之標籤字串，不得含路徑分隔、檔名禁用字元或控制字元，尾端不得為點或空白，至多100字元，預設由模式與級距組成
+ * @param {Object} [opt.gate] 輸入安全閘與門檻之覆寫，鍵同config.mjs之GATE{failRate,appErrRate,p95Ms,timeout,nameP95Ms}，須為一般物件(類別實例、Map等不收)且不得有其他鍵(即拒)，子鍵為null或undefined者取預設
+ * @param {String} [opt.label=''] 輸入結果資料夾之標籤字串，不得含路徑分隔、檔名禁用字元或控制字元，尾端不得為點或空白，至多100字元，預設由模式與級距組成(級距相接，逾100字元者改為首級-末級-級數)
  * @param {String} [opt.k6Path=''] 輸入指定之k6執行檔路徑字串(不收.cmd、.bat)，給予則不經ensureBins取得；非字串即拋錯
  * @param {Boolean} [opt.offline=false] 輸入是否不連網(只用快取與W_BIN_MIRROR鏡像內已備之k6)布林值，true等同環境變數W_BIN_OFFLINE=1；非布林值即拋錯
  * @param {*} [opt.fdTools] 已移除之選項，給予即拋錯(k6存於快取，改以環境變數W_BIN_CACHE指定，或以opt.k6Path指定執行檔)
- * @param {Object} [opt.procPorts={}] 輸入記錄資源之行程鍵名對埠號物件(依埠找監聽之行程，經wsemi之execProcessPortPids，同一埠有多個行程監聽時取PID最小者)，例如{api:8000,auth:8001}；無人監聽者sys.json為null，查詢失敗者為{error}並印於日誌、列於報告
+ * @param {Object} [opt.procPorts={}] 輸入記錄資源之行程鍵名對埠號物件(依埠找監聽之行程，經wsemi之execProcessPortPids，同一埠有多個行程監聽時取PID最小者)，例如{api:8000,auth:8001}；無人監聽者sys.json為null，查詢失敗者為{error}並印於日誌、列於報告；鍵名不得為__proto__
  * @param {Object} [opt.labels={}] 輸入報告中請求分組、計時與行程之顯示名稱物件，例如{login:'登入',api:'主服務'}
- * @param {Object|Function} [opt.meta={}] 輸入附加於meta.json之使用方資訊物件，或於取得session與情境後產生之函數(傳入{sessions,scenario}，回傳物件或其Promise)，不得含session之值
+ * @param {Object|Function} [opt.meta={}] 輸入附加於meta.json之使用方資訊物件，或於取得session與情境後產生之函數(傳入{sessions,scenario}，回傳物件或其Promise)，不得含session之值；以其JSON表示寫入(Date為ISO字串，帶toJSON者依其結果)，直接給物件而無法轉為JSON(循環參照、BigInt)者即拒
  * @param {Boolean} [opt.quiet=false] 輸入是否不將k6之輸出顯示於主控台布林值(一律寫入k6.log)；顯示時session之值遮蔽為<鍵>
  * @param {Boolean} [opt.debug=false] 輸入是否於可省略之opt鍵(gap超過上限、quiet、labels、meta)非預期而改用預設時輸出警告布林值，須恰為true才生效
  * @param {Function} [opt.funLog] 輸入警告輸出函數，格式為(msg,{fn,reason,key})=>{}，僅opt.debug為true時使用，未給則用console.warn
@@ -227,8 +262,10 @@ async function WScanStress(fdOut, opt = {}) {
     const k6Path = rd.strict('k6Path', '', (v) => typeof v === 'string', 'a string')
     const offline = rd.strict('offline', false, (v) => typeof v === 'boolean', 'a boolean')
     const fpPending = rd.read('fpPending')
-    const labels = rd('labels', {}, isPlainObj, 'an object', '{}')
+    const labels = rd('labels', {}, (v) => isPlainObj(v) && jsonOf(v) !== null, 'an object', '{}')
     const metaIn = rd('meta', {}, (v) => typeof v === 'function' || isPlainObj(v), 'an object or a function', '{}')
+    //meta 直接給物件者須能寫入 meta.json: 於此拒絕, 不等到取得 session 之後; 由函數產生者於取得時才知, 依其後之失敗處置
+    if (typeof metaIn !== 'function' && !isPlainObj(jsonOf(metaIn))) throw new Error('invalid opt.meta: must be an object that can be converted to JSON')
 
     //結果資料夾名稱含時間(本機時間)避免覆蓋; meta.time 取自同一個 d
     //date2str 回本機時間 'YYYY-MM-DDTHH:mm:ss±HH:mm'(ASCII 數字; 偏移含秒之歷史地方平時取最接近之整分並依之換算), 取至分組成 'YYYY-MM-DD_HHmm';
@@ -334,9 +371,12 @@ async function WScanStress(fdOut, opt = {}) {
         //遮蔽清單於 try 內取得(session 取值拋錯亦須釋放)
         secrets = collectSecrets(sessions)
         const sc = validateScenario(buildScenario ? await buildScenario.call(opt, { sessions, nVus }) : scenario)
-        const manifest = JSON.stringify({ sessions, scenario: sc })
+        const manifest = stringifySessions({ sessions, scenario: sc })
         //清單檔內之值(經 toJSON、取值函數者)即 k6 讀到之值, 併入遮蔽清單
-        secrets = collectSecrets([...JSON.parse(manifest).sessions, ...sessions])
+        const mf = JSON.parse(manifest)
+        secrets = collectSecrets([...mf.sessions, ...sessions])
+        const nMiss = countMissingKeys(mf.sessions, mf.scenario)
+        if (nMiss > 0) log(`情境引用而 session 未提供之 {{鍵}} 共 ${nMiss} 個, 該處以原字面送出`)
         //清單檔原子寫入(含 session 之值; 寫入失敗者暫存檔由 wsemi 清除, 清不掉者記錄其路徑; 上層資料夾須已存在, 不重建被外力刪除者); 失敗即拋錯(不帶路徑), 由 finally 釋放 session
         const rMf = fsWriteTextAtomic(fpMf, manifest, { createParent: false })
         for (const x of rMf.leftovers ?? []) log(`無法刪除清單檔之暫存檔 ${basename(x.fp)}(結果資料夾內, 含 session 之值), 請手動刪除: ${errReason(x.error, '刪除失敗')}`)
@@ -361,7 +401,8 @@ async function WScanStress(fdOut, opt = {}) {
             k6: k6Ver,
             node: process.version,
             machine: { cpu: os.cpus()[0].model, cores: os.cpus().length, memGb: Math.round(os.totalmem() / 1024 / 1024 / 1024), os: `${os.type()} ${os.release()}` },
-            ...(isPlainObj(metaUser) ? metaUser : {}), //函數之回傳值與直接給值同一判定(須為一般物件), 其餘視為未給
+            //函數之回傳值與直接給值同一判定(須為一般物件), 其餘視為未給; 本身帶 toJSON 者取其結果(否則該函數併入後會取代整份 meta)
+            ...(isPlainObj(metaUser) ? (typeof metaUser.toJSON === 'function' ? objOf(jsonOf(metaUser)) : metaUser) : {}),
         }
         const e1 = writeMeta()
         if (e1) throw writeError('meta.json', e1)

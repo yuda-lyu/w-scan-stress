@@ -4,7 +4,8 @@
 // 對應規則(src/capture.mjs 之說明, README 之〈擷取〉):
 //   依序執行 steps, 每步為一個階段(S1_<名稱>、S2_<名稱>…), 期間完成之請求記入該階段; prepare 於開始前執行(注入登入狀態);
 //   只記錄 origins 內之來源; 依 classify 分類, 'static' 只計數、'' 不記錄、其餘逐筆記錄(預設 XHR 與 fetch 為 'api');
-//   XMLHttpRequest 送出之二進位本體(Blob)經攔截後交 decode 解讀, decode 之回傳併入紀錄; 網址之查詢參數名含 token 等者遮蔽為 <masked>;
+//   XMLHttpRequest 送出之二進位本體(Blob)經攔截後交 decode 解讀, decode 之回傳併入紀錄; 網址之查詢參數名含 token 等者遮蔽為 <masked>, 其餘逐字保留;
+//   各文件(導覽後之新文件、框架)之請求各得自己之本體, 本體用完即刪(取用、請求失敗、頁面關閉、擷取結束);
 //   擷取結果存於 fpOut; 步驟失敗時印出訊息並繼續後續步驟, 失敗之階段記於 failedSteps; 給 fpBase 則與上次比對各階段之請求(以 keyOf 取鍵、skip 者不比對);
 //   給 launchBrowser 則以其回傳之瀏覽器擷取, 結束時關閉之;
 //   請求歸屬於其完成當下之階段(不因處理延遲而移到下一階段); 事件處理之錯誤不成為未處理之 rejection, 收尾時 reject 並關閉瀏覽器;
@@ -18,7 +19,9 @@
 import { strict as assert } from 'assert'
 import { EventEmitter } from 'events'
 import fs from 'fs'
+import http from 'http'
 import path from 'path'
+import { createHook } from 'node:async_hooks'
 import { mock } from 'node:test'
 import wpw from 'w-playwright'
 import capture, { diffCapture, maskUrlDef } from '../src/capture.mjs'
@@ -32,6 +35,55 @@ describe('capture: maskUrlDef、diffCapture', function () {
         //規則: 查詢參數名含token、key、secret、password、auth者改為<masked>
         assert.equal(maskUrlDef(new URL('http://a/b?token=x&apiKey=y&n=1&Authorization=z')), '/b?token=<masked>&apiKey=<masked>&n=1&Authorization=<masked>')
         assert.equal(maskUrlDef(new URL('http://a/b')), '/b')
+    })
+
+    it('maskUrlDef: 只改寫命中之參數值, 路徑與其餘查詢字串逐字保留; 同名多個全部遮蔽', function () {
+        let cases = [
+            //規則: %20、+、;、~ 與已編碼之文字不改寫
+            ['/b%20c;v=1/~x?q=a%20b&r=a+b&s=1;2&t=~x&u=%3Cmasked%3E', '/b%20c;v=1/~x?q=a%20b&r=a+b&s=1;2&t=~x&u=%3Cmasked%3E'],
+            ['/b?q=a%20b&token=x%20y&r=a+b', '/b?q=a%20b&token=<masked>&r=a+b'],
+            ['/b?u=%3Cmasked%3E&token=%3Cmasked%3E', '/b?u=%3Cmasked%3E&token=<masked>'],
+            //規則: 同名多個全部遮蔽
+            ['/b?token=a&n=1&token=b&TOKEN=c', '/b?token=<masked>&n=1&token=<masked>&TOKEN=<masked>'],
+            //規則: 無值之參數原樣保留; 空值與值內之等號照樣遮蔽
+            ['/b?token&flag&&n=', '/b?token&flag&&n='],
+            ['/b?token=&k=v', '/b?token=<masked>&k=v'],
+            ['/b?token=a=b=c&x=1=2', '/b?token=<masked>&x=1=2'],
+            //規則: 參數名以解碼後之文字判定, 名稱本身逐字保留
+            ['/b?%74oken=x&api%5Fkey=y&my+secret=z', '/b?%74oken=<masked>&api%5Fkey=<masked>&my+secret=<masked>'],
+            //規則: 值含 token 等字樣而名稱不含者不遮蔽
+            ['/b?q=token', '/b?q=token'],
+            //規則: 片段不列入(同請求之網址)
+            ['/b?token=x#token=y', '/b?token=<masked>'],
+            ['/b#token=y', '/b'],
+            ['/b?', '/b'],
+        ]
+        for (let [u, want] of cases) {
+            assert.equal(maskUrlDef(new URL(u, 'http://a')), want, u)
+        }
+        //不改動傳入之 URL 物件
+        let u0 = new URL('http://a/b?token=x')
+        maskUrlDef(u0)
+        assert.equal(u0.href, 'http://a/b?token=x')
+    })
+
+    it('maskUrlDef、diffCapture: 必須參數無效以固定訊息拒絕, 不出現執行期之意外錯誤', function () {
+        for (let v of [undefined, null, 5, 'http://a/b', {}, { href: 'ZZMARKER' }]) {
+            //規則: 訊息為 invalid <參數>: must …(V19), 不帶值
+            assert.throws(() => maskUrlDef(v), { name: 'Error', message: 'invalid u: must be a URL object' }, String(v))
+        }
+        let ok = [{ stage: 'S1', path: '/a' }]
+        for (let v of [undefined, null, 5, 'ZZMARKER', {}]) {
+            assert.throws(() => diffCapture(v, ok), { name: 'Error', message: 'invalid reqsBase: must be an array' }, String(v))
+            assert.throws(() => diffCapture(ok, v), { name: 'Error', message: 'invalid reqs: must be an array' }, String(v))
+        }
+        for (let v of [null, undefined, 5, 'x', []]) {
+            assert.throws(() => diffCapture([...ok, v], ok), { name: 'Error', message: 'invalid reqsBase[1]: must be an object' }, String(v))
+            assert.throws(() => diffCapture(ok, [v]), { name: 'Error', message: 'invalid reqs[0]: must be an object' }, String(v))
+        }
+        //規則: 空陣列為有效之輸入
+        assert.deepStrictEqual(diffCapture([], []), { nBase: 0, nNow: 0, added: [], removed: [] })
+        assert.deepStrictEqual(diffCapture([], ok), { nBase: 0, nNow: 1, added: ['S1 | /a'], removed: [] })
     })
 
     it('diffCapture: 階段以序號比對, skip 者不比對', function () {
@@ -132,6 +184,59 @@ describe('capture: 實擷', function () {
         //規則: 與上次比對各階段之請求(以keyOf取鍵)
         assert.deepEqual(r.diff.added.sort(), ['S1 | /api/list', 'S2 | /api/poll'])
         assert.deepEqual(r.diff.removed, ['S1 | /api/old'])
+    })
+
+    it('導覽前後之兩份文件與框架: 各文件之第一個二進位請求各得自己之本體, 其間有重新導向者亦不錯置', async function () {
+        //受測服務: 各頁於載入時以 XMLHttpRequest 送出 1 個不同之二進位本體, /p/ 回覆所收到之位元組
+        let page = (url, bytes, extra = '') => `<!doctype html><meta charset="utf-8"><body>${extra}<script>
+            const x = new XMLHttpRequest()
+            x.open('POST', '${url}')
+            x.send(new Blob([new Uint8Array([${bytes}])]))
+        </script></body>`
+        let pages = {
+            '/doc1': page('/p/doc1', '1,1', '<iframe src="/frame"></iframe>'),
+            '/frame': page('/p/frame', '2,2,2'),
+            '/doc2': page('/p/doc2', '3,3,3,3'),
+            '/doc3': page('/r307', '4,4,4,4,4'),
+            '/doc4': page('/r303', '5,5,5,5,5,5'),
+        }
+        let srv = http.createServer((req, res) => {
+            let bufs = []
+            req.on('data', (b) => bufs.push(b))
+            req.on('end', () => {
+                let code = Number(/^\/r(\d+)$/.exec(req.url)?.[1] || 200)
+                res.writeHead(code, { 'Content-Type': pages[req.url] ? 'text/html' : 'text/plain', 'Connection': 'close', ...(code === 200 ? {} : { Location: `/p${req.url}` }) })
+                res.end(pages[req.url] || [...Buffer.concat(bufs)].join(','))
+            })
+        })
+        await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve))
+        let url = `http://127.0.0.1:${srv.address().port}`
+        let r
+        try {
+            r = await capture(path.join(fd, 'cap_docs.json'), {
+                url,
+                steps: ['/doc1', '/doc2', '/doc3', '/doc4'].map((p) => ({ name: p.slice(1), run: ({ page }) => page.goto(url + p, { waitUntil: 'networkidle' }) })),
+                decode: ({ reqBody, resBody }) => ({ body: [...reqBody].join(','), got: resBody.toString('utf8') }),
+            })
+        }
+        finally {
+            await new Promise((resolve) => srv.close(resolve))
+        }
+        let rows = JSON.parse(fs.readFileSync(r.fpOut, 'utf8')).reqs
+        let bodyOf = Object.fromEntries(rows.map((q) => [`${q.method} ${q.path}`, q.body]))
+        //規則: 各請求得自己之本體, 不得為他文件之第一個本體
+        assert.deepStrictEqual(bodyOf, {
+            'POST /p/doc1': '1,1',
+            'POST /p/frame': '2,2,2',
+            'POST /p/doc2': '3,3,3,3',
+            //規則: 被重新導向之請求得自己之本體; 導向後之請求, 瀏覽器介面不提供其編號, 本體為空, 不得為他請求之本體
+            'POST /r307': '4,4,4,4,4',
+            'POST /p/r307': '',
+            'POST /r303': '5,5,5,5,5,5',
+            'GET /p/r303': '',
+        })
+        //與伺服器實際收到者相同
+        for (let q of rows.filter((x) => /^\/p\/(doc|frame)/.test(x.path))) assert.equal(q.body, q.got, q.path)
     })
 
     it('步驟失敗: 繼續後續步驟, 失敗之階段記於 failedSteps(不被吞掉)', async function () {
@@ -684,6 +789,105 @@ describe('capture: 事件處理(假瀏覽器, 不需 playwright 之瀏覽器)', 
         assert.deepEqual(await capBody('body-never', null), { reqBytes: 3, ms: 2000 })
     })
 
+    it('本體用完即刪: 不記錄之請求、請求失敗、頁面關閉後, 同一編號不再得到舊本體; 擷取結束後不再解碼', async function () {
+        let { browser, page } = fakeBrowser()
+        let deliver = null
+        page.exposeFunction = async (n, f) => {
+            deliver = f
+        }
+        let reqOf = (p, id, over = {}) => ({ ...fakeReq(p), headers: () => ({ 'x-cap-id': id }), postDataBuffer: () => Buffer.from('pdb'), ...over })
+        let old = Buffer.from('old-body').toString('base64')
+        let r = await capture(path.join(fd, 'body-release.json'), {
+            url: U,
+            launchBrowser: async () => browser,
+            classify: ({ url }) => url.pathname === '/skip' ? '' : (url.pathname === '/static' ? 'static' : 'api'),
+            decode: ({ reqBody }) => ({ body: reqBody.toString('utf8') }),
+            steps: [{
+                name: 'one',
+                run: async () => {
+                    for (let id of ['used', 'skip', 'static', 'other', 'failed', 'closed']) deliver(id, old)
+                    page.emit('requestfinished', reqOf('/used', 'used'))
+                    page.emit('requestfinished', reqOf('/skip', 'skip'))
+                    page.emit('requestfinished', reqOf('/static', 'static'))
+                    page.emit('requestfinished', reqOf('/other', 'other', { url: () => 'http://127.0.0.1:9/other' }))
+                    page.emit('requestfailed', reqOf('/failed', 'failed'))
+                    page.emit('requestfailed', fakeReq('/no-id'))
+                    await sleep(200)
+                    //於頁面關閉之前再取: 各由其自身之釋放清除, 不靠頁面關閉
+                    for (let id of ['used', 'skip', 'static', 'other', 'failed']) page.emit('requestfinished', reqOf(`/again-${id}`, id))
+                    //頁面關閉時尚在處理中(回應未到)者, 仍取得自己之本體
+                    deliver('busy', old)
+                    page.emit('requestfinished', reqOf('/busy', 'busy', { response: fakeReq('/busy', 300).response }))
+                    page.emit('close')
+                    page.emit('requestfinished', reqOf('/again-closed', 'closed'))
+                },
+            }],
+        })
+        let rows = JSON.parse(fs.readFileSync(r.fpOut, 'utf8')).reqs
+        //規則: 取用後即刪除; 不記錄、請求失敗、頁面關閉者亦釋放(再以同一編號取用者等不到本體, 改取 postDataBuffer)
+        assert.deepStrictEqual(Object.fromEntries(rows.map((q) => [q.path, q.body])), {
+            '/used': 'old-body',
+            '/busy': 'old-body',
+            '/again-used': 'pdb',
+            '/again-skip': 'pdb',
+            '/again-static': 'pdb',
+            '/again-other': 'pdb',
+            '/again-failed': 'pdb',
+            '/again-closed': 'pdb',
+        })
+        //規則: 擷取結束後才到之本體不再解碼留存
+        let spy = mock.method(Buffer, 'from')
+        try {
+            deliver('late', old)
+            assert.equal(spy.mock.callCount(), 0)
+        }
+        finally {
+            spy.mock.restore()
+        }
+    })
+
+    it('收尾時排空事件工作: 等候總數與請求數成正比(逐一接續完成之請求, 不重複等候已等過者)', async function () {
+        //countOf, n 個請求中每一個之處理期間才使下一個完成, 回傳整次擷取建立之 Promise 個數
+        let countOf = async (n) => {
+            let { browser, page } = fakeBrowser()
+            page.waitForTimeout = async () => {}
+            let i = 0
+            let next = () => {
+                if (i >= n) return
+                i++
+                page.emit('requestfinished', {
+                    ...fakeReq(`/${i}`),
+                    response: async () => ({ status: () => 200, body: async () => Buffer.alloc(0), headers: () => ({}) }), //不用計時器
+                    timing: () => {
+                        next() //本請求尚未處理完時, 下一個請求完成
+                        return null
+                    },
+                })
+            }
+            let nPm = 0
+            let hook = createHook({
+                init: (id, type) => {
+                    if (type === 'PROMISE') nPm++
+                },
+            })
+            hook.enable()
+            let r
+            try {
+                r = await capture(path.join(fd, 'drain.json'), { url: U, launchBrowser: async () => browser, steps: [{ name: 'one', run: next }] })
+            }
+            finally {
+                hook.disable()
+            }
+            return { nReqs: r.nReqs, nPm }
+        }
+        let a = await countOf(100)
+        let b = await countOf(400)
+        //規則: 全部接續完成之請求皆不遺漏
+        assert.deepStrictEqual([a.nReqs, b.nReqs], [100, 400])
+        //規則: 請求數為 4 倍時, 等候數約為 4 倍(平方成長者為 10 倍以上)
+        assert.ok(b.nPm / a.nPm < 6, `${a.nPm} -> ${b.nPm}`)
+    })
+
     it('opt 非一般物件: 以固定訊息拒絕, 不啟動瀏覽器', async function () {
         class Opt {}
         let revoked = new Proxy({}, {
@@ -754,6 +958,13 @@ describe('capture: 事件處理(假瀏覽器, 不需 playwright 之瀏覽器)', 
         fs.writeFileSync(fpNull, 'null', 'utf8')
         //規則: 讀取無錯誤訊息者以固定文字「內容為空」
         assert.deepStrictEqual(await logsOf(fpNull), [`${head}內容為空`])
+        //規則: 內容不是擷取結果(根不是物件、reqs 不是物件之陣列)者以固定文字提示, 不比對, 本次結果照常寫出
+        for (let v of ['[]', '5', '"ZZMARKER"', '{"reqs":5}', '{"reqs":"x"}', '{"reqs":[null]}', '{"reqs":[5]}']) {
+            fs.writeFileSync(fpNull, v, 'utf8')
+            fs.rmSync(path.join(fd, 'base-out.json'), { force: true })
+            assert.deepStrictEqual(await logsOf(fpNull), [`${head}內容不符擷取結果之格式`], v)
+            assert.ok(fs.existsSync(path.join(fd, 'base-out.json')), v)
+        }
         //fpBase 為資料夾: 讀取失敗, 原因取首列
         let fpDir = path.join(fd, 'base-dir')
         fs.mkdirSync(fpDir, { recursive: true })

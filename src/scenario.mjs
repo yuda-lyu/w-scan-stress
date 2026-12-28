@@ -211,8 +211,44 @@ export function summarizeScenario(sc) {
 }
 
 
+// {{鍵}} 之寫法: 鍵名為大括號以外之任意字元(前後空白不修剪); 須與 k6Scenario.js 之 fill 一致
+const VAR_RE = /\{\{([^{}]+)\}\}/g
+
+
 /**
- * 由各session取出須遮蔽之值(字串且長度8以上者)與其變數名
+ * 計算情境所引用({{鍵}})而有session未提供之鍵名個數(只認session之自有鍵)，此類引用於請求中維持原字面
+ *
+ * 只看會代入之處：各請求之url、headers之值與body.text
+ *
+ * @param {Array} sessions 輸入session物件陣列
+ * @param {Object} sc 輸入情境物件(已由validateScenario檢查)
+ * @returns {Number} 回傳不重複之鍵名個數
+ */
+export function countMissingKeys(sessions, sc) {
+    const keys = new Set()
+    const reqs = sc.phases.flatMap((ph) => ph.kind === 'requests' ? ph.steps.flat() : (ph.kind === 'stay' ? ph.ticks.flatMap((tk) => tk.reqs) : []))
+    for (const r of reqs) {
+        for (const s of [r.url, ...Object.values(r.headers || {}), r.body ? r.body.text : undefined]) {
+            if (typeof s === 'string') for (const m of s.matchAll(VAR_RE)) keys.add(m[1])
+        }
+    }
+    return [...keys].filter((k) => !sessions.every((ss) => Object.hasOwn(ss, k))).length
+}
+
+
+/**
+ * session之序列化：同JSON.stringify，惟BigInt以十進位數字之字串寫出(JSON無BigInt；代入請求時與String(值)相同)
+ *
+ * @param {*} v 輸入任意值
+ * @returns {String} 回傳JSON字串
+ */
+export function stringifySessions(v) {
+    return JSON.stringify(v, (k, x) => typeof x === 'bigint' ? String(x) : x)
+}
+
+
+/**
+ * 由各session取出須遮蔽之值與其變數名：字串，以及數值(含BigInt)代入請求時之字串形式，長度8以上者；物件、陣列、布林不列入
  *
  * @param {Array} sessions 輸入session物件陣列
  * @returns {Array} 回傳[{key,value}]，依值之長度由長至短
@@ -221,7 +257,8 @@ export function collectSecrets(sessions) {
     const out = []
     const seen = new Set()
     for (const ss of sessions || []) {
-        for (const [k, v] of Object.entries(ss || {})) {
+        for (const [k, x] of Object.entries(ss || {})) {
+            const v = typeof x === 'number' || typeof x === 'bigint' ? String(x) : x
             if (typeof v === 'string' && v.length >= 8 && !seen.has(v)) {
                 seen.add(v)
                 out.push({ key: k, value: v })
@@ -262,13 +299,14 @@ export function maskSecrets(text, secrets) {
 
 
 /**
- * 遞迴遮蔽物件(陣列)中各字串(含鍵名)之session值，供序列化前使用
+ * 取值之JSON表示(Date為ISO字串，Buffer與帶toJSON者依其結果)並遞迴遮蔽其中各字串(含鍵名)之session值，供序列化前使用
  *
  * 先遮蔽再序列化，使佔位符與原值中需跳脫之字元(引號、反斜線)由JSON.stringify統一處理；對已序列化之JSON字串做字串替換，則會漏掉已跳脫之值，也可能寫出非法JSON
  *
  * @param {*} v 輸入任意值
  * @param {Array} secrets 輸入collectSecrets之結果
- * @returns {*} 回傳遮蔽後之複本
+ * @returns {*} 回傳遮蔽後之複本，無JSON表示者(如undefined、函數)回傳undefined
+ * @throws {Error} 無法轉為JSON者(循環參照、BigInt、toJSON或取值拋錯)拋原錯誤
  */
 export function maskDeep(v, secrets) {
     const sm = genSessionMasker(secrets)
@@ -278,7 +316,8 @@ export function maskDeep(v, secrets) {
         if (x && typeof x === 'object') return Object.fromEntries(Object.entries(x).map(([k, y]) => [maskBy(sm, k), walk(y)]))
         return x
     }
-    return walk(v)
+    const s = JSON.stringify(v)
+    return s === undefined ? undefined : walk(JSON.parse(s))
 }
 
 

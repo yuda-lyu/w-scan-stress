@@ -3,9 +3,10 @@
 //
 // 對應規則(src/config.mjs 之說明, README 之〈Options〉):
 //   預設: mode 為 level, levels 為 [10,25,50,75,100,150,200], ramp 30s, dur 3m, gap 30, batchPerHost 6, 安全閘同 GATE, label 由級距組成
-//   mode 為 smoke 時 levels 固定為 [1]、label 預設 smoke(不檢核 levels); mode 為其他值視為 level
+//   mode 為 smoke 時 levels 固定為 [1]、label 預設 smoke, 給了之 levels 仍照同一規則檢核; mode 為其他值即拒
 //   levels 為正整數(數字字串亦可)之非空陣列; ramp、dur、gate.timeout 為 k6 之時間格式; gap 為非負數; batchPerHost 為正整數;
-//   gate 之門檻為非負數, 覆寫值併入預設; label 不含路徑分隔與檔名禁用字元; procPorts 之值為 1~65535 之整數
+//   gate 之門檻為非負數, 覆寫值併入預設, 未知之子鍵即拒; label 不含路徑分隔與檔名禁用字元, 未給而級距相接逾 100 字元時改用「首級-末級-級數」;
+//   procPorts 之值為 1~65535 之整數, 鍵不得為 __proto__
 //
 import { strict as assert } from 'assert'
 import { normOpt, DEFAULTS, GATE, RESERVED_METRICS, GATE_METRICS } from '../src/config.mjs'
@@ -32,10 +33,26 @@ describe('config: normOpt', function () {
         assert.notEqual(r.gate, GATE)
     })
 
-    it('smoke: levels 固定為 [1] 且不檢核; 其他 mode 值即拒', function () {
-        //規則: smoke時levels固定為[1], label預設smoke
-        let r = normOpt({ mode: 'smoke', levels: [0, 'x'] })
-        assert.deepEqual([r.mode, r.levels, r.label], ['smoke', [1], 'smoke'])
+    it('smoke: levels 固定為 [1]; 給了之 levels 仍照同一規則檢核, 合格者不使用; 其他 mode 值即拒', function () {
+        //規則: smoke時levels固定為[1], label預設smoke; 合格之levels不使用(亦不進入預設標籤)
+        for (let levels of [undefined, null, [10, 25], ['3']]) {
+            let r = normOpt({ mode: 'smoke', levels })
+            assert.deepEqual([r.mode, r.levels, r.label], ['smoke', [1], 'smoke'])
+        }
+        //規則: 給了而無效之levels, 於smoke時亦拒, 訊息與逐級時相同
+        for (let levels of [[], [0], [0, 'x'], [1, 1], 'abc', 10, [1.5]]) {
+            let msgs = ['smoke', 'level'].map((mode) => {
+                try {
+                    normOpt({ mode, levels })
+                    return 'no error'
+                }
+                catch (err) {
+                    return err.message
+                }
+            })
+            assert.match(msgs[0], /^invalid opt\.levels(\[\d+\])?: must /, JSON.stringify(levels))
+            assert.equal(msgs[0], msgs[1])
+        }
         //規則: mode給了而非level、smoke即拒, 不得視為level
         assert.throws(() => normOpt({ mode: 'other' }), { message: 'invalid opt.mode: must be one of \'level\', \'smoke\'' })
     })
@@ -121,6 +138,25 @@ describe('config: normOpt', function () {
         //規則: 不得超過100字元(結果資料夾之路徑長度有上限, 過長者在取得session後才建立資料夾失敗)
         assert.equal(normOpt({ label: 'x'.repeat(100) }).label.length, 100)
         assert.throws(() => normOpt({ label: 'x'.repeat(101) }), /invalid opt\.label: must be at most 100 characters/)
+    })
+
+    it('label 未給: 級距相接, 逾 100 字元者改用「首級-末級-級數」; 結果恆在 label 之上限內', function () {
+        //規則: 級距相接恰為100字元者維持相接(33個2位數加分隔為98字元, 末級改為4位數成100字元)
+        let lv = [...new Array(32)].map((_, i) => i + 10)
+        let at100 = [...lv, 1000]
+        assert.equal(at100.join('-').length, 100)
+        assert.equal(normOpt({ levels: at100 }).label, at100.join('-'))
+        //規則: 101字元者改用「首級-末級-級數」
+        let at101 = [...lv, 10000]
+        assert.equal(at101.join('-').length, 101)
+        assert.equal(normOpt({ levels: at101 }).label, '10-10000-33')
+        //規則: 級數很多者亦同, 且所得標籤自己通過label之檢核
+        let many = [...new Array(200)].map((_, i) => i + 1)
+        let r = normOpt({ levels: many })
+        assert.equal(r.label, '1-200-200')
+        assert.equal(normOpt({ label: r.label }).label, r.label)
+        //規則: 明給label者以所給為準
+        assert.equal(normOpt({ levels: many, label: 'x' }).label, 'x')
     })
 
     it('fpPending: 給了而無效即拒(非字串、空字串、純空白、含 NUL)', function () {
@@ -334,7 +370,6 @@ describe('config: normOpt 嚴格鍵 × 輸入形態', function () {
         let cases = [
             ...['mode', 'levels', 'ramp', 'dur', 'gap', 'batchPerHost', 'gate', 'label', 'fpPending', 'procPorts'].map((k) => [k, thrower({}, k), k]),
             ...['failRate', 'appErrRate', 'p95Ms', 'nameP95Ms', 'timeout'].map((k) => [`gate.${k}`, { gate: thrower({}, k) }, `gate.${k}`]),
-            ['gate 之未知子鍵', { gate: thrower({}, 'other') }, 'gate'],
             ['procPorts.web', { procPorts: thrower({}, 'web') }, 'procPorts'],
         ]
         for (let [label, opt, name] of cases) {
@@ -343,6 +378,8 @@ describe('config: normOpt 嚴格鍵 × 輸入形態', function () {
             assert.ok(m.startsWith(`invalid opt.${name}: must be `), `${label}: ${m}`)
             assert.ok(!m.includes('ZZMARKER'), m)
         }
+        //規則: gate 之未知子鍵不讀其值即拒(讀取拋錯者亦同一訊息)
+        assert.equal(msgOf({ gate: thrower({}, 'other') }), 'invalid opt.gate: must only have keys failRate, appErrRate, p95Ms, timeout, nameP95Ms')
     })
 
     it('繼承之鍵不生效(只讀自有屬性)', function () {
@@ -365,12 +402,27 @@ describe('config: normOpt 嚴格鍵 × 輸入形態', function () {
         assert.deepStrictEqual(rGate, base)
     })
 
-    it('gate: 未知之子鍵照原樣併入, 鍵序同 GATE 後接其他鍵(meta.json 之格式)', function () {
-        //規則: 有效設定之結果檔格式不變: gate 寫入 meta.json 之鍵序為 GATE 之鍵序, 未知之子鍵接於後
+    it('gate: 未知之子鍵即拒(列出可用鍵名, 不帶所給之鍵名與值), 結果之鍵序同 GATE(meta.json 之格式)', function () {
+        //規則: 有效設定之結果檔格式不變: gate 寫入 meta.json 之鍵序為 GATE 之鍵序
         assert.deepStrictEqual(Object.keys(normOpt({}).gate), Object.keys(GATE))
-        let r = normOpt({ gate: { other: 1, failRate: 0.1 } })
-        assert.deepStrictEqual(Object.keys(r.gate), [...Object.keys(GATE), 'other'])
-        assert.deepStrictEqual([r.gate.other, r.gate.failRate], [1, 0.1])
+        assert.deepStrictEqual(Object.keys(normOpt({ gate: { p95Ms: 1, failRate: 0.1 } }).gate), Object.keys(GATE))
+        //規則: 未知之子鍵(如打錯之鍵名)即拒, 不得靜默改用預設門檻; 訊息為固定詞彙(V19、V20)
+        for (let gate of [{ failrate: 0 }, { failRate: 0.1, other: 1 }, { ZZMARKER: undefined }, { p95MS: null }, { 'constructor': 1 }, { debug: true }, { funLog: () => {} }]) {
+            let m = msgOf({ gate })
+            assert.equal(m, 'invalid opt.gate: must only have keys failRate, appErrRate, p95Ms, timeout, nameP95Ms')
+        }
+        //規則: 列出之可用鍵名即 GATE 之全部鍵
+        assert.deepStrictEqual(msgOf({ gate: { x: 1 } }).replace(/^.*keys /, '').split(', '), Object.keys(GATE))
+        //規則: 已知子鍵給undefined、null者視為未給, 取預設
+        assert.deepStrictEqual(normOpt({ gate: { failRate: undefined, timeout: null } }).gate, GATE)
+    })
+
+    it('procPorts 之鍵: __proto__ 即拒, 其餘(如 constructor、toString)照常收', function () {
+        //規則: 名為 __proto__ 之自有鍵於入口即拒(固定訊息, 不帶值)
+        assert.equal(msgOf({ procPorts: JSON.parse('{"__proto__":8090,"web":8091}') }), 'invalid opt.procPorts: must not have a key named __proto__')
+        //規則: 其餘鍵名不受限
+        let r = normOpt({ procPorts: { constructor: 8090, toString: '8091', hasOwnProperty: 8092 } })
+        assert.deepStrictEqual(Object.entries(r.procPorts), [['constructor', 8090], ['toString', 8091], ['hasOwnProperty', 8092]])
     })
 
     it('未給之鍵取預設而不發警告(opt.debug 亦然)', function () {

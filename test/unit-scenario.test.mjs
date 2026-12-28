@@ -8,13 +8,15 @@
 //   timer 為英數字與底線且不以數字開頭, 不可與 k6 內建指標或 app_errors 同名、不可以 _ok 結尾;
 //   method、headers、body、check(含 equals 必須給且可序列化)之型別須能被 k6 腳本使用(其格式在施壓前即檢查, 不待 k6 執行期才失敗); 稀疏陣列之空位視為未給
 //   摘要: 各階段之種類、名稱、計時與請求數, 全部分組名稱(依出現順序不重複)與計時名稱
-//   遮蔽: session 中字串且長度 8 以上之值改為 <鍵>, 值相同者只取一次, 長者先遮蔽; maskDeep 先遮蔽再序列化(含跳脫字元之值亦遮蔽); maskFile 原地遮蔽檔案
+//   代入: {{鍵}} 之鍵名為大括號以外之任意字元(前後空白不修剪), 只取 session 之自有鍵; 可代入者為字串與數值(含 BigInt)
+//   遮蔽: session 中字串與數值(以其字串形式)且長度 8 以上之值改為 <鍵>, 值相同者只取一次, 長者先遮蔽;
+//         maskDeep 先取 JSON 表示再遮蔽鍵與字串值(含跳脫字元之值亦遮蔽); maskFile 原地遮蔽檔案
 //   釋放: releaseAll 回傳未能釋放者; 拋錯或回傳非陣列視為全部未能釋放, 訊息中 session 之值已遮蔽
 //
 import { strict as assert } from 'assert'
 import fs from 'fs'
 import path from 'path'
-import { validateScenario, summarizeScenario, collectSecrets, maskSecrets, maskDeep, maskFile, releaseAll, errReason, writeError, readError } from '../src/scenario.mjs'
+import { validateScenario, summarizeScenario, countMissingKeys, stringifySessions, collectSecrets, maskSecrets, maskDeep, maskFile, releaseAll, errReason, writeError, readError } from '../src/scenario.mjs'
 
 
 //req, 最小之請求
@@ -316,17 +318,66 @@ describe('scenario: summarizeScenario', function () {
 })
 
 
+describe('scenario: countMissingKeys', function () {
+
+    let scOf = (reqs) => ({ phases: [{ kind: 'requests', steps: [reqs] }] })
+
+    it('引用而 session 沒有之鍵: 計不重複之個數(網址、標頭、文字本體; requests 與 stay)', function () {
+        let sc = {
+            phases: [
+                { kind: 'requests', steps: [[req({ url: 'http://a/{{k1}}/{{k2}}' })], [req({ headers: { h1: '{{k3}}', h2: '{{k1}}' }, body: { text: '{{k4}}{{token}}' } })]] },
+                { kind: 'sleep', sec: 1 },
+                { kind: 'stay', sec: 2, ticks: [{ every: 1, reqs: [req({ url: 'http://a/{{k5}}' })] }] },
+            ],
+        }
+        //規則: 每一鍵計一次; session 有者不計
+        assert.equal(countMissingKeys([{ token: 'x' }], sc), 5)
+        assert.equal(countMissingKeys([{ token: 'x', k1: 'a', k2: 'a', k3: 'a', k4: 'a', k5: 'a' }], sc), 0)
+        //規則: 任一位虛擬使用者沒有即計入
+        assert.equal(countMissingKeys([{ token: 'x', k1: 'a', k2: 'a', k3: 'a', k4: 'a', k5: 'a' }, { token: 'x', k1: 'a', k2: 'a', k3: 'a', k4: 'a' }], sc), 1)
+    })
+
+    it('鍵名為大括號以外之任意字元, 前後空白不修剪; 只看自有鍵', function () {
+        let ss = [{ 'a-b': '1', 'a.b': '1', '中 文': '1', ' x ': '1', '0': '1' }]
+        assert.equal(countMissingKeys(ss, scOf([req({ url: 'http://a/{{a-b}}{{a.b}}{{中 文}}{{ x }}{{0}}' })])), 0)
+        //規則: 空白不修剪, 'x' 與 ' x ' 為不同之鍵; 繼承之成員不算 session 之鍵
+        assert.equal(countMissingKeys(ss, scOf([req({ url: 'http://a/{{x}}{{constructor}}{{toString}}' })])), 3)
+        //規則: 不成對或空的大括號不是引用; 請求本體之二進位引用不看
+        assert.equal(countMissingKeys(ss, scOf([req({ url: 'http://a/{{}}{x}{{y}', body: { ref: '{{z}}' } })])), 0)
+    })
+
+})
+
+
+describe('scenario: stringifySessions', function () {
+
+    it('BigInt 以字串寫出, 其餘同 JSON.stringify', function () {
+        //規則: session 之 BigInt 可代入, 故清單檔與未能釋放之存檔須寫得出來
+        assert.equal(stringifySessions([{ a: 12345678901234567890n, b: 1, c: 'x', d: null }]), '[{"a":"12345678901234567890","b":1,"c":"x","d":null}]')
+        assert.equal(stringifySessions({ t: new Date(0) }), '{"t":"1970-01-01T00:00:00.000Z"}')
+    })
+
+})
+
+
 describe('scenario: collectSecrets、maskSecrets', function () {
 
-    it('只取字串且長度 8 以上之值, 值相同者只取一次, 長者在前', function () {
+    it('取字串與數值且長度 8 以上之值, 值相同者只取一次, 長者在前', function () {
         let r = collectSecrets([
             { token: 'abcdefgh12345678', name: 'u1', n: 123456789 },
             { token: 'abcdefgh12345678', key: 'abcdefgh' },
         ])
-        //規則: 字串且長度 8 以上; 值相同者只取一次; 依長度由長至短
-        assert.deepEqual(r, [{ key: 'token', value: 'abcdefgh12345678' }, { key: 'key', value: 'abcdefgh' }])
+        //規則: 長度 8 以上; 值相同者只取一次; 依長度由長至短; 數值以其字串形式列入
+        assert.deepStrictEqual(r, [{ key: 'token', value: 'abcdefgh12345678' }, { key: 'n', value: '123456789' }, { key: 'key', value: 'abcdefgh' }])
         //規則: 無 session 時為空
         assert.deepEqual(collectSecrets(undefined), [])
+    })
+
+    it('數值(含 BigInt、負數、小數)以字串形式之長度判定; 物件、陣列、布林、null 不列入', function () {
+        let r = collectSecrets([{ a: 1234567, b: 12345678, c: 98765432109876543210n, d: -1234567, e: 1234.5678, f: [123456789], g: { v: '123456789' }, h: true, i: null, j: undefined }])
+        //規則: 會被代入之數值以字串形式、長度 8 以上者列入; 不可代入之型別不列入
+        assert.deepStrictEqual(r.map((x) => `${x.key}=${x.value}`).sort(), ['b=12345678', 'c=98765432109876543210', 'd=-1234567', 'e=1234.5678'])
+        assert.equal(maskSecrets('id=12345678&n=1234567', r), 'id=<b>&n=1234567')
     })
 
     it('遮蔽全部出現處為 <鍵>, 長者先遮蔽(不留短值之殘片)', function () {
@@ -365,6 +416,16 @@ describe('scenario: maskDeep、maskFile、releaseAll', function () {
         assert.deepEqual(Object.keys(j), ['scenario', 'n', 'k <token>'])
         //規則: 不改動來源物件
         assert.equal(src.scenario.name, 'x ab"cd\\ef-1234 y')
+        //規則: 先取 JSON 表示再遮蔽: 日期為 ISO 字串, Buffer 與帶 toJSON 者依其結果, 值為 undefined 之鍵不列
+        let at = new Date(1700000000000)
+        let d = maskDeep({ at, list: [at, undefined], buf: Buffer.from([7]), v: { toJSON: () => ({ s: 'plainvalue123' }) }, u: undefined }, secrets)
+        assert.deepStrictEqual(d, { at: at.toISOString(), list: [at.toISOString(), null], buf: { type: 'Buffer', data: [7] }, v: { s: '<bad"key>' } })
+        //規則: 無 JSON 表示者回 undefined; 無法序列化者拋出原錯誤(由呼叫端記錄, 不靜默寫出不完整之內容)
+        assert.equal(maskDeep(undefined, secrets), undefined)
+        let loop = {}
+        loop.self = loop
+        assert.throws(() => maskDeep(loop, secrets), TypeError)
+        assert.throws(() => maskDeep({ a: 1n }, secrets), TypeError)
         //規則: 已序列化之文字內之跳脫形亦遮蔽
         let t = maskSecrets(JSON.stringify(src), secrets)
         assert.ok(!t.includes(JSON.stringify('ab"cd\\ef-1234').slice(1, -1)), t)

@@ -12,7 +12,7 @@ import { strict as assert } from 'assert'
 import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
-import { buildReport, namesOf, timersOf, failedChecks, failStat, cpuOf, loadLevel } from '../src/report.mjs'
+import { buildReport, namesOf, timersOf, failedChecks, failStat, cpuOf, loadLevel, readSummary } from '../src/report.mjs'
 
 
 let fdRun = path.resolve('./test/fixtures/run')
@@ -586,6 +586,325 @@ describe('report: 讀檔訊息與 meta 損毀', function () {
         finally {
             fs.writeFileSync(fpMeta, orig)
         }
+    })
+
+})
+
+
+describe('report: 公開之輔助函數之必須參數', function () {
+
+    //msgOf, 呼叫後之錯誤訊息(未拋錯者為 'no error')
+    let msgOf = (f) => {
+        try {
+            f()
+        }
+        catch (err) {
+            assert.equal(err.constructor, Error) //不是 TypeError 等執行期之意外錯誤
+            return err.message
+        }
+        return 'no error'
+    }
+
+    it('loadLevel、readSummary: 路徑非字串、空字串、含 NUL 即拒; readSummary 之 name 須為非空字串', function () {
+        for (let v of [undefined, null, 5, {}, '']) {
+            //規則: 必須參數無效以 invalid <參數>: must … 拋錯(V19), 不帶值
+            assert.equal(msgOf(() => loadLevel(v)), 'invalid fd: must be a non-empty string', String(v))
+            assert.equal(msgOf(() => readSummary(v, 'fpA')), 'invalid fp: must be a non-empty string', String(v))
+        }
+        assert.equal(msgOf(() => loadLevel('a\0ZZMARKER')), 'invalid fd: must not contain a NUL character')
+        for (let v of [undefined, null, 5, '']) assert.equal(msgOf(() => readSummary(path.join(fdLevel, 'summary.json'), v)), 'invalid name: must be a non-empty string', String(v))
+        //規則: 有效者照常; 讀不到者之訊息指名 name
+        assert.ok(readSummary(path.join(fdLevel, 'summary.json'), 'fpA').metrics)
+        assert.equal(msgOf(() => readSummary(path.join(fdLevel, 'none.json'), 'fpA')), '無法讀取 fpA 指定之彙總: ENOENT')
+    })
+
+    it('namesOf、timersOf: metrics 非一般物件即拒', function () {
+        for (let v of [undefined, null, 5, 'x', []]) {
+            assert.equal(msgOf(() => namesOf(v)), 'invalid m: must be an object', String(v))
+            assert.equal(msgOf(() => timersOf(v)), 'invalid m: must be an object', String(v))
+        }
+        //規則: 空物件為有效之輸入(無分組、無計時)
+        assert.deepStrictEqual([namesOf({}), timersOf({})], [[], []])
+    })
+
+    it('timersOf: 只認自有之 <計時>_ok 且計時本身有次數', function () {
+        assert.deepStrictEqual(timersOf({ a: { values: { count: 1 } }, a_ok: {}, b: { values: { count: 1 } }, c: { values: {} }, c_ok: {}, d: null, d_ok: {} }), ['a'])
+    })
+
+})
+
+
+describe('report: 結果檔各層之形狀不合與鍵名為內建屬性名', function () {
+
+    let fd = path.resolve('./test/_tmp/report_layers')
+    let lv = path.join(fd, 'vus010')
+    let fpMeta = path.join(fd, 'meta.json')
+    let base = JSON.parse(fs.readFileSync(path.join(fdRun, 'meta.json'), 'utf8'))
+    let baseSys = JSON.parse(fs.readFileSync(path.join(fdLevel, 'sys.json'), 'utf8'))
+    let put = (fp, v) => fs.writeFileSync(fp, JSON.stringify(v), 'utf8')
+    let note = '(meta.json 之 scenario 內容損毀: 情境從缺, 各分組依彙總內之順序列出)'
+
+    beforeEach(function () {
+        fs.rmSync(fd, { recursive: true, force: true })
+        fs.cpSync(fdRun, fd, { recursive: true })
+    })
+
+    after(function () {
+        fs.rmSync(fd, { recursive: true, force: true })
+        assert.ok(!fs.existsSync(fd))
+    })
+
+    it('meta.json 之 scenario 形狀不合: 加註一列, 其餘(參數、測試機、行程、門檻)照常', function () {
+        let good = buildReport(fd).split('\n')
+        assert.ok(!good.includes(note))
+        for (let scenario of ['x', 5, [], {}, { phases: 'x', names: [] }, { phases: [null], names: [] }, { phases: [] }, { phases: [], names: 'list' }, { phases: [], names: [5] }]) {
+            put(fpMeta, { ...base, scenario })
+            let t = buildReport(fd).split('\n')
+            //規則: 視同損毀, 於資料夾列之後加註
+            assert.equal(t[1], note, JSON.stringify(scenario))
+            assert.ok(!t.some((s) => s.startsWith('情境: ')), JSON.stringify(scenario))
+            //規則: 只少情境一列, 各分組之列順序或有不同而內容不變
+            assert.deepStrictEqual(t.filter((s) => s !== note).sort(), good.filter((s) => !s.startsWith('情境: ')).sort(), JSON.stringify(scenario))
+        }
+        //規則: 未記錄 scenario(舊結果)者不加註
+        for (let scenario of [undefined, null]) {
+            put(fpMeta, { ...base, scenario })
+            assert.ok(!buildReport(fd).includes(note))
+        }
+    })
+
+    it('meta.json 之其餘各鍵形狀不合: 不拋錯, 該項從缺', function () {
+        let row = (t, head) => t.split('\n').find((s) => s.startsWith(head))
+        for (let v of ['x', 5, [1], null, true]) {
+            put(fpMeta, { ...base, machine: v })
+            assert.equal(row(buildReport(fd), '測試機: '), '測試機: -, - 執行緒, - GB, -', JSON.stringify(v))
+            put(fpMeta, { ...base, labels: v })
+            assert.ok(!buildReport(fd).includes('取清單'), JSON.stringify(v))
+            put(fpMeta, { ...base, procPorts: v })
+            assert.ok(!buildReport(fd).includes('各行程記憶體'), JSON.stringify(v))
+            put(fpMeta, { ...base, gate: v })
+            //規則: 無有效之 nameP95Ms 以預設門檻標示
+            assert.ok(buildReport(fd).includes('✗ 為超過 2.00s'), JSON.stringify(v))
+            put(fpMeta, { ...base, gate: { nameP95Ms: v } })
+            assert.ok(buildReport(fd).includes(v === 5 ? '✗ 為超過 5ms' : '✗ 為超過 2.00s'), JSON.stringify(v))
+        }
+        //規則: labels 之值非文字者視為未給
+        put(fpMeta, { ...base, labels: { list: { a: 1 }, api: ['x'], enter_page: null } })
+        assert.ok(!/\[object|\(x\)|\(null\)/.test(buildReport(fd)), buildReport(fd))
+    })
+
+    it('sys.json 形狀不合: 視為無資源記錄, 報告照常產出', function () {
+        let P = { pid: '1', memMb: 1, cpuSec: 1 }
+        let bad = [
+            [], 'x', null, {},
+            { ...baseSys, sec: undefined }, { ...baseSys, sec: '100' },
+            { ...baseSys, samples: undefined }, { ...baseSys, samples: null }, { ...baseSys, samples: { length: 1 } }, { ...baseSys, samples: [null] }, { ...baseSys, samples: [5] }, { ...baseSys, samples: [{ t: 1 }] }, { ...baseSys, samples: [{ t: 1, cpu: '10' }] },
+            { ...baseSys, procBefore: null }, { ...baseSys, procAfter: undefined }, { ...baseSys, procAfter: [P] }, { ...baseSys, procBefore: { api: 5 } }, { ...baseSys, procAfter: { api: { pid: '1', memMb: '1', cpuSec: 1 } } }, { ...baseSys, procAfter: { api: { pid: '1', memMb: 1 } } }, { ...baseSys, procAfter: { api: { error: 5 } } },
+        ]
+        for (let v of bad) {
+            put(path.join(lv, 'sys.json'), v)
+            //規則: 同讀不到: 無資源記錄(null), 其餘照常
+            assert.equal(loadLevel(lv).sys, null, JSON.stringify(v))
+            let t = buildReport(fd)
+            assert.match(t, /^10人 .* - +- +-$/m, JSON.stringify(v))
+            assert.ok(!t.includes('整機CPU 平均/最高'), JSON.stringify(v))
+        }
+        for (let v of [baseSys, { ...baseSys, samples: [] }, { ...baseSys, procBefore: {}, procAfter: {} }, { ...baseSys, procBefore: { api: null }, procAfter: { api: { error: 'x' } } }]) {
+            put(path.join(lv, 'sys.json'), v)
+            //規則: 合於格式者(含無取樣、無行程、無人監聽、查詢失敗)照用
+            assert.deepStrictEqual(loadLevel(lv).sys, v)
+            assert.ok(buildReport(fd).includes('整機CPU 平均/最高'), JSON.stringify(v))
+        }
+    })
+
+    it('summary.json 之各層形狀不合: 不拋錯, 該項為 0 或 -', function () {
+        let fp = path.join(lv, 'summary.json')
+        let k = 'http_req_duration{name:list}'
+        for (let v of [null, 5, 'x', [], {}, { values: null }, { values: { count: 'x', rate: {} } }, { values: { 'count': 1, 'p(95)': 'x' }, thresholds: null }, { values: { count: 1 }, thresholds: { 'p<1': null } }]) {
+            put(fp, { metrics: { http_reqs: v, http_req_failed: v, http_req_duration: v, checks: v, enter_page: v, enter_page_ok: v, [k]: v } })
+            assert.doesNotThrow(() => buildReport(fd), JSON.stringify(v))
+            assert.ok(!/NaN|undefined|\[object/.test(buildReport(fd)), `${JSON.stringify(v)}\n${buildReport(fd)}`)
+        }
+        for (let root_group of [null, 5, [], { checks: 'x', groups: 5 }, { checks: [null, 5, { name: 'c', fails: 'x' }], groups: [null, 'x'] }]) {
+            //規則: 檢核樹形狀不合者視為無失敗之檢核
+            assert.deepStrictEqual(failedChecks({ root_group }), [], JSON.stringify(root_group))
+        }
+    })
+
+    it('分組、計時、行程之名為 constructor、toString 等: 不讀到內建成員, 自有之顯示名稱照用', function () {
+        let j = JSON.parse(fs.readFileSync(path.join(lv, 'summary.json'), 'utf8'))
+        let m = j.metrics
+        for (let n of ['constructor', 'toString']) {
+            m[`http_req_duration{name:${n}}`] = m['http_req_duration{name:list}']
+            m[n] = m.enter_page
+            m[`${n}_ok`] = m.enter_page_ok
+        }
+        put(path.join(lv, 'summary.json'), j)
+        put(path.join(lv, 'sys.json'), { ...baseSys, procBefore: {}, procAfter: {} })
+        put(fpMeta, { ...base, procPorts: { constructor: 1, valueOf: 2 }, labels: { toString: '服務乙' } })
+        let t = buildReport(fd)
+        //規則: 顯示名稱只取 labels 之自有鍵; 取樣內無該行程者為 -
+        assert.ok(!/native code|NaN|undefined/.test(t), t)
+        assert.ok(t.includes('=== 計時 constructor ===') && t.includes('=== 計時 toString(服務乙) ==='), t)
+        assert.ok(t.includes('各行程CPU(單核%): constructor -、valueOf -'), t)
+        assert.ok(t.includes('各行程記憶體(MB, 前→後): constructor -、valueOf -'), t)
+        //規則: opt.labels 亦同
+        assert.ok(!/native code/.test(buildReport(fd, { labels: { web: 'x' } })))
+        assert.equal(cpuOf(baseSys, 'constructor'), null)
+    })
+
+    it('failStat: 失敗型態與時點之文字為 constructor 等: 照常計數', function () {
+        let fp = path.join(fd, 'x.log')
+        fs.writeFileSync(fp, ['running users   [ 1% ] 1/1 VUs  constructor/1s', 'x "Request Failed" error="constructor"', 'x "Request Failed" error="constructor"', 'x "Request Failed" error="toString"'].join('\n'), 'utf8')
+        let r = failStat(fp)
+        assert.deepStrictEqual(Object.entries(r.kinds), [['constructor', 2], ['toString', 1]])
+        assert.deepStrictEqual(Object.entries(r.kp), [['constructor', 3]])
+    })
+
+})
+
+
+describe('report: 各列之完整文字(欄寬與數值)', function () {
+
+    let fd = path.resolve('./test/_tmp/report_rows')
+    let base = JSON.parse(fs.readFileSync(path.join(fdRun, 'meta.json'), 'utf8'))
+    let sm = JSON.parse(fs.readFileSync(path.join(fdLevel, 'summary.json'), 'utf8'))
+    let sys = JSON.parse(fs.readFileSync(path.join(fdLevel, 'sys.json'), 'utf8'))
+    let sp = (n) => ' '.repeat(n)
+    let kList = 'http_req_duration{name:list}'
+
+    //put, 寫入一級之結果
+    let put = (name, j, sy = sys) => {
+        fs.mkdirSync(path.join(fd, name), { recursive: true })
+        fs.writeFileSync(path.join(fd, name, 'summary.json'), JSON.stringify(j), 'utf8')
+        fs.writeFileSync(path.join(fd, name, 'sys.json'), JSON.stringify(sy), 'utf8')
+    }
+    let putMeta = (v) => fs.writeFileSync(path.join(fd, 'meta.json'), JSON.stringify(v), 'utf8')
+    //p95Of, 彙總之複本, list 之 p95 改為指定值
+    let p95Of = (v) => {
+        let j = structuredClone(sm)
+        j.metrics[kList].values['p(95)'] = v
+        return j
+    }
+    //secOf, 某段落之標題列以下各列(至空列為止)
+    let secOf = (t, head) => {
+        let ls = t.split('\n')
+        let i = ls.findIndex((s) => s.startsWith(head))
+        assert.ok(i >= 0, `找不到: ${head}\n${t}`)
+        return ls.slice(i + 1, ls.indexOf('', i))
+    }
+
+    beforeEach(function () {
+        fs.rmSync(fd, { recursive: true, force: true })
+        fs.mkdirSync(fd, { recursive: true })
+        putMeta(base)
+    })
+
+    after(function () {
+        fs.rmSync(fd, { recursive: true, force: true })
+        assert.ok(!fs.existsSync(fd))
+    })
+
+    it('各分組 p95: 分組欄 18 字元、各級 10 字元靠右, 其後為顯示名稱; 未給門檻者以預設 2000 毫秒標 ✗(恰等於不標)', function () {
+        put('vus010', p95Of(2500))
+        put('vus025', p95Of(2000))
+        put('vus050', p95Of(2001))
+        let { gate, ...rest } = base
+        assert.equal(gate.nameP95Ms, 2000)
+        putMeta(rest)
+        //規則: 各列與標題列同欄寬; 門檻取 meta.gate.nameP95Ms, 無者為預設 2000, 超過才標 ✗; 依情境之順序; 未發出者為 -
+        assert.deepStrictEqual(secOf(buildReport(fd), '=== 各分組 p95'), [
+            `分組${sp(16)}${sp(7)}10人${sp(7)}25人${sp(7)}50人`,
+            `profile${sp(11)}${sp(7)}9ms${sp(7)}9ms${sp(7)}9ms`,
+            `list${sp(14)}${sp(4)}2.50s✗${sp(5)}2.00s${sp(4)}2.00s✗   取清單`,
+            `query${sp(13)}${sp(9)}-${sp(9)}-${sp(9)}-`,
+            `poll${sp(14)}${sp(6)}19ms${sp(6)}19ms${sp(6)}19ms`,
+        ])
+    })
+
+    it('各級明細之分組列: 分組 18 字元, 次數 8 字元, avg、med、p90、p95、max 各 9 字元靠右, 其後為門檻與顯示名稱', function () {
+        put('vus010', sm)
+        let ls = buildReport(fd).split('\n')
+        let i = ls.findIndex((s) => s.startsWith('  分組 '))
+        //規則: 各列與標題列同欄寬; 次數為 0 者標示本次未發出
+        assert.deepStrictEqual(ls.slice(i, i + 5), [
+            `  分組${sp(16)}${sp(6)}次數${sp(6)}avg${sp(6)}med${sp(6)}p90${sp(6)}p95${sp(6)}max   門檻`,
+            `  profile${sp(11)}${sp(6)}20${sp(6)}5ms${sp(6)}4ms${sp(6)}8ms${sp(6)}9ms${sp(5)}12ms   p(95)<2000 ✓`,
+            `  list${sp(14)}${sp(6)}20${sp(4)}900ms${sp(4)}800ms${sp(4)}2.20s${sp(4)}2.50s${sp(4)}2.65s   p(95)<2000 ✗ 超標  取清單`,
+            `  query${sp(13)}${sp(23)}(本次未發出)`,
+            `  poll${sp(14)}${sp(5)}100${sp(5)}11ms${sp(5)}10ms${sp(5)}19ms${sp(5)}19ms${sp(5)}29ms   p(95)<2000 ✓`,
+        ])
+    })
+
+    it('計時: 某級無該計時者不列該級', function () {
+        let j = structuredClone(sm)
+        delete j.metrics.enter_page
+        put('vus010', sm)
+        put('vus025', j)
+        put('vus050', sm)
+        //規則: 只列有該計時之各級
+        assert.deepStrictEqual(secOf(buildReport(fd), '=== 計時 enter_page').slice(1).map((s) => s.split(/\s+/)[0]), ['10人', '50人'])
+    })
+
+    it('情境與測試機之列: 階段無名稱、無請求者只列種類; 測試機各項照列', function () {
+        put('vus010', sm)
+        putMeta({ ...base, scenario: { phases: [{ kind: 'requests', name: 'a', nReqs: 2 }, { kind: 'stay', name: '', nReqs: 0 }], names: [] } })
+        let ls = buildReport(fd).split('\n')
+        //規則: 情境為 <種類>(<名稱>) <數> 個請求, 無名稱或無請求者從缺
+        assert.ok(ls.includes('情境: requests(a) 2 個請求 → stay'), ls.join('\n'))
+        //規則: 測試機之處理器、執行緒數、記憶體、作業系統
+        assert.ok(ls.includes('測試機: Test CPU, 8 執行緒, 16 GB, Windows_NT 10.0.26300'), ls.join('\n'))
+    })
+
+    it('整機處理器: 只有 1 筆取樣者照算, 無取樣者為 -', function () {
+        put('vus010', sm, { ...sys, samples: [{ t: 1, cpu: 12, memGb: 1 }] })
+        put('vus025', sm, { ...sys, samples: [] })
+        let ls = buildReport(fd).split('\n').filter((s) => s.startsWith('  整機CPU 平均/最高: ')).map((s) => s.split(/\s+/)[3])
+        //規則: 平均與最高取自該級之取樣
+        assert.deepStrictEqual(ls, ['12%/12%', '-'])
+    })
+
+    it('單一 summary.json: 明細含失敗之檢核', function () {
+        put('vus010', sm)
+        //規則: 失敗之檢核取自該彙總之 root_group
+        assert.ok(buildReport(path.join(fd, 'vus010', 'summary.json')).split('\n').includes('    enter / list 成功: 失敗 2、成功 18'))
+    })
+
+    it('單一 summary.json 而未給 fpLog: 不查亦不讀其他檔', function () {
+        put('vus010', sm)
+        let fpIn = path.join(fd, 'vus010', 'summary.json')
+        let fpLog = path.join(fdLevel, 'k6.log')
+        let names = ['existsSync', 'statSync', 'lstatSync', 'accessSync', 'openSync', 'readFileSync']
+        //touched, 執行期間以上列函數碰到之路徑(去重)
+        let touched = (f) => {
+            let kp = new Set()
+            let ori = names.map((n) => fs[n])
+            names.forEach((n, i) => {
+                fs[n] = function (fp, ...args) {
+                    kp.add(String(fp))
+                    return ori[i].call(fs, fp, ...args)
+                }
+            })
+            try {
+                f()
+            }
+            finally {
+                names.forEach((n, i) => {
+                    fs[n] = ori[i]
+                })
+            }
+            return [...kp].sort()
+        }
+        //規則: fpLog 預設為空字串, 未給者無失敗請求一段, 只讀該彙總檔
+        assert.deepStrictEqual(touched(() => buildReport(fpIn)), [fpIn])
+        //規則: 給了者才讀該檔(對照: 上列攔截確能見到)
+        assert.deepStrictEqual(touched(() => buildReport(fpIn, { fpLog })), [fpIn, fpLog].sort())
+    })
+
+    it('failedChecks: 失敗 1 次即列, 0 次不列', function () {
+        let root_group = { name: '', checks: [{ name: 'a', passes: 9, fails: 1 }, { name: 'b', passes: 9, fails: 0 }], groups: [{ name: 'g1', checks: [], groups: [{ name: 'g2', checks: [{ name: 'c', passes: 0, fails: 3 }], groups: [] }] }] }
+        //規則: 只列 fails 大於 0 者; group 為各層之名以 / 相接
+        assert.deepStrictEqual(failedChecks({ root_group }), [{ group: '', name: 'a', passes: 9, fails: 1 }, { group: 'g1/g2', name: 'c', passes: 0, fails: 3 }])
     })
 
 })

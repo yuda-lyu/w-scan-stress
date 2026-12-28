@@ -4,11 +4,11 @@
 
 ### R03 參數檢核:先檢核再取資源,錯誤訊息指出欄位
 
-- 內容:`WScanStress` 於取得 k6(`ensureBins`)、取 session、建立結果資料夾之前,先檢核全部 `opt`(取得 k6 失敗,如 `E_OFFLINE_MISSING`,亦在取 session 之前):非 Windows(`process.platform !== 'win32'`)於讀 `fdOut`、opt、下載、寫檔、取 session 之前以 `operating system is not windows` 拒絕(`import` 不拋錯);須給情境;固定之情境檢格式;`mode` 只收 `'level'`、`'smoke'`(未給取 `'level'`);`levels` 為正整數之非空陣列且不得重複(各級以人數命名輸出夾);`ramp`/`dur`/`gate.timeout` 為 k6 時間格式之原始字串(須帶單位;空字串不當未給,故用 `??` 而非 `||`);`gap` 為非負數(`gap×1000` 超過計時器上限 2147483647 者視為未給取預設 30,dspec K3);`batchPerHost` 為正整數(空字串、`0` 不當未給);`gate` 之門檻為非負數;`procPorts` 之值為 1~65535 整數;`getSessions`/`releaseSessions`/`buildScenario` 給了則須為函數;`label` 併成 `<時間>_<label>` 後須為合法之單一資料夾名(wsemi `chkPath` segment)且 ≤ 100 字元;`fpPending` 給了而無效即拒(非字串、空字串、純空白、含 NUL;`null`/`undefined` 視為未給,dspec §11〈寫入或刪除目標之路徑 opt 比照〉、R19);`k6Path` 給了須為字串、存在、非 `.cmd`/`.bat` 且可執行 `version`;`offline` 給了須為布林.訊息格式見下列〈訊息〉.
+- 內容:`WScanStress` 於取得 k6(`ensureBins`)、取 session、建立結果資料夾之前,先檢核全部 `opt`(取得 k6 失敗,如 `E_OFFLINE_MISSING`,亦在取 session 之前):非 Windows(`process.platform !== 'win32'`)於讀 `fdOut`、opt、下載、寫檔、取 session 之前以 `operating system is not windows` 拒絕(`import` 不拋錯);須給情境;固定之情境檢格式;`mode` 只收 `'level'`、`'smoke'`(未給取 `'level'`);`levels` 為正整數之非空陣列且不得重複(各級以人數命名輸出夾;`smoke` 時不使用,給了仍照同一規則檢核);`ramp`/`dur`/`gate.timeout` 為 k6 時間格式之原始字串(須帶單位;空字串不當未給,故用 `??` 而非 `||`);`gap` 為非負數(`gap×1000` 超過計時器上限 2147483647 者視為未給取預設 30,dspec K3);`batchPerHost` 為正整數(空字串、`0` 不當未給);`gate` 之門檻為非負數,未知之子鍵即拒(訊息列出可用鍵名,不帶所給之鍵名);`procPorts` 之值為 1~65535 整數,鍵名不得為 `__proto__`;`meta` 直接給一般物件者須能轉為 JSON;`getSessions`/`releaseSessions`/`buildScenario` 給了則須為函數;`label` 併成 `<時間>_<label>` 後須為合法之單一資料夾名(wsemi `chkPath` segment)且 ≤ 100 字元(未給時由級距相接,逾 100 字元者改為「首級-末級-級數」,故預設值不會自己觸發此拒絕);`fpPending` 給了而無效即拒(非字串、空字串、純空白、含 NUL;`null`/`undefined` 視為未給,dspec §11〈寫入或刪除目標之路徑 opt 比照〉、R19);`k6Path` 給了須為字串、存在、非 `.cmd`/`.bat` 且可執行 `version`;`offline` 給了須為布林.訊息格式見下列〈訊息〉.
 - **opt 之讀法**(2026-12-04,第 896 項;2026-12-22 改嚴格讀取):經 wsemi `getOptReader`(只讀自有屬性、每鍵一次、`undefined`/`null` 視為未給);`opt` 非一般物件或不可讀即拒(`invalid opt: must be a readable object`,由首個嚴格讀取拋出).決定施壓內容、寫入目標與執行方式之鍵一律嚴格(給了而無效或讀取拋錯即拒,不改用預設;規格 §11 K3 例外):
-  - `rd.strict*` 讀取者:`buildScenario`、`scenario`、`getSessions`、`releaseSessions`、`k6Path`、`offline`、`mode`(`strictEnum`)、`levels`(非 `smoke` 時;`smoke` 不讀)、`ramp`、`dur`、`gap`(`strictNum`,超過計時器上限者維持「視為未給、取預設、`opt.debug` 時警告」)、`batchPerHost`(`strictInt`)、`gate`(一般物件;子鍵 `failRate`/`appErrRate`/`p95Ms`/`nameP95Ms`/`timeout` 以 `getOptReader(…, { name: 'opt.gate' })` 巢狀嚴格讀取,子鍵 `null`/`undefined` 取預設;未知子鍵照原樣併入)、`label`、`fpPending`(`strictPath`,`nonBlank`)、`procPorts`(一般物件,值 1~65535);`capture` 之全部鍵(2026-12-23 起;逐鍵判準見下列〈capture 逐鍵〉)與 `diffCapture` 之 `keyOf`、`skip`.
+  - `rd.strict*` 讀取者:`buildScenario`、`scenario`、`getSessions`、`releaseSessions`、`k6Path`、`offline`、`mode`(`strictEnum`)、`levels`(`smoke` 時亦檢核,2026-12-29 起)、`ramp`、`dur`、`gap`(`strictNum`,超過計時器上限者維持「視為未給、取預設、`opt.debug` 時警告」)、`batchPerHost`(`strictInt`)、`gate`(一般物件;子鍵 `failRate`/`appErrRate`/`p95Ms`/`nameP95Ms`/`timeout` 以 `getOptReader(…, { name: 'opt.gate' })` 巢狀嚴格讀取,子鍵 `null`/`undefined` 取預設;未知子鍵以 `rejectUnknown` 拒絕,`invalid opt.gate: must only have keys …`,2026-12-29 起,原照原樣併入而寫進 `meta.json`)、`label`、`fpPending`(`strictPath`,`nonBlank`)、`procPorts`(一般物件,值 1~65535);`capture` 之全部鍵(2026-12-23 起;逐鍵判準見下列〈capture 逐鍵〉)與 `diffCapture` 之 `keyOf`、`skip`.
   - 〈capture 逐鍵〉(三問:是否決定執行方式?寫入目標?資料口徑?任一為是即嚴格):執行方式——`steps`、`interceptXhrBody`、`viewport`(版面決定發出哪些請求)、`headless`、`browserChannel`、`executablePath`、`prepare`、`launchBrowser`;資料口徑——`origins`、`fpBase`、`diff`、`classify`、`decode`、`maskUrl`;寫入目標只有位置參數 `fpOut`(R19).無一鍵三問皆否,故無寬鬆鍵.陣列鍵經 `strictArray` 於檢核內複製一次(稀疏空位轉 `undefined` 逐索引檢核,檢核之值即使用之值);`steps` 之元素以 `getOptReader(…, { name: 'opt.steps[i]' })` 巢狀嚴格讀取.給了 `launchBrowser` 則不讀 `headless`、`browserChannel`、`executablePath`.
-  - 非嚴格(非預期視為未給,`opt.debug` 時警告):`quiet`、`labels`、`meta`.
+  - 非嚴格(非預期視為未給,`opt.debug` 時警告):`quiet`、`labels`(含無法轉為 JSON 者;個別之值非文字、數字者亦視為未給)、`meta`(例外:一般物件而無法轉為 JSON 者於入口即拒 `invalid opt.meta: must be an object that can be converted to JSON`,不等到取得 session 之後;由函數產生而無法轉換者,首次寫入時 reject 並釋放 session,更新時只記日誌).
   - 物件判定一律 wsemi `isPlainObj`(原型為 `Object.prototype` 或 `null`;類別實例、陣列、`Map` 不收),含讀自 JSON 檔之內容.例外:`getSessions` 回傳混有非一般物件時,釋放清單仍以 `isObj` 篩(已取得之物件照樣交 `releaseSessions`).`meta` 為函數時,其回傳值之判定同直接給值(`isPlainObj`,2026-12-23 起;非一般物件者不附加).
   - 數值類以 wsemi `iseint`/`isenum` 判定(布林、`'0x10'` 不收)後以 `cint`/`cdbl` 轉值使用.`buildScenario`/`getSessions`/`meta` 以 `opt` 為 `this` 呼叫(行為不變).
 - **訊息**(規格 V19、V20):`invalid opt.<鍵>: must be <描述>`(陣列帶索引,如 `opt.levels[1]`;物件帶鍵名,如 `opt.procPorts.web`);情境欄位為 `invalid <位置>: must be <描述>`(2026-12-23 起;位置以索引與鍵名指出,如 `phases[0].steps[0][1].check.json[2]`,鍵名為使用方自訂之 `bodies`、`bodiesPerVu` 之鍵者照列),描述一律英文固定文字.「輸入無效」以外之執行期失敗維持繁體中文固定文字加錯誤碼(`k6Version` 以 wsemi `execCli` 之 `failReason` 分類,不比對訊息文字;`capture` 之瀏覽器介面錯誤一律經 `browserError` 包成 `<動作>失敗(<錯誤碼>)`,原始錯誤以 `cause` 保留;`pidOfPort` 之查詢失敗見 R15).任何拋錯與主控台輸出皆不含輸入值與使用者路徑(子行程、檔案系統之失敗只帶錯誤碼;Node 原生之 `mkdirSync`/`readdirSync` 等錯誤訊息含路徑,一律經 `mkdirIn`/`readDirNames` 或 `writeError` 包成固定詞彙加 `code`);主控台印出之報告,首行結果資料夾路徑代以 `(路徑見回傳值之 fdRun)`(`report.txt` 與回傳之 `report` 不變).
@@ -19,12 +19,17 @@
 
 ### R04 session 之生命週期:取得即釋放,釋放失敗不遮蓋原錯誤、不遺失 session
 
-- 內容:①結果資料夾於取 session **之前**以非遞迴 `mkdir` 原子保留(同標籤加序號;並行呼叫不共用);`getSessions` 失敗(拋錯、空、元素非物件)時移除該空夾;回傳之陣列混有非物件者,其中之 session 物件先經 `releaseAndSave`(釋放、未能釋放者存檔,與 `finally` 同一函數)再 reject(2026-12-16;原未釋放即 reject).`getSessions` 回傳後,其後任何失敗(情境產生/格式、meta、k6 執行)皆經 `finally` 呼叫 `releaseSessions`(`try` 之前只有 `collectSecrets` 純運算);報告產製在 `finally` 之後,不影響釋放.②`releaseSessions` **須回傳陣列**;拋錯或回傳非陣列(含 `undefined`、`false`、`0`、`''`)時,視為全部未能釋放(`pending` = 全部 session),記錄訊息(其中 session 之值已遮蔽),仍存檔,**不**遮蓋 try 區塊之原始錯誤.③`finally` 內各項(刪清單檔、釋放、存 pending、更新 meta)各自 `try/catch`,互不阻斷;存 pending 依序嘗試 `opt.fpPending`、結果資料夾內 `sessions_pending.json`,以 wsemi `fsWriteTextAtomic` 寫入(以寫入結果判成敗,不以錯誤訊息空否).④`.manifest.json`(含 session 之值)於 `finally` 第一步即刪.⑤遮蔽見 R18.遮蔽清單於 `try` 內取得(session 取值拋錯亦釋放).⑥`fpPending` 之內容含 session 之值,README 提醒置於不入版控處;`.gitignore` 含 `sessions_pending*.json`、`.manifest.json` 為最後防線.⑦流程被強制終止(Ctrl+C)時 `finally` 不執行,為已知限制(見 §0).⑧`meta.json` 兩次寫入(首次於取 session 後、第二次於 `finally` 補 `nReleased`)皆經 wsemi `fsWriteTextAtomic`(同夾暫存檔後改名取代,不就地改寫):首次失敗於 `try` 內拋 `無法寫入 meta.json: <錯誤碼>`(帶 `code`,不帶路徑;走 `finally` 釋放 session 後 reject);第二次失敗只記「無法更新 meta.json」,舊檔完整保留,流程照常出報告;失敗路徑清除暫存檔.第二次之 `try/catch` 不可省:寫入器之結果物件只涵蓋寫入失敗,引數位置之 `JSON.stringify(maskDeep(meta, secrets))`(含使用方之 `meta` 值)仍可能同步拋錯,拋出 `finally` 即整輪結果遺失、原始錯誤被蓋掉;該例外之訊息記錄前先遮蔽 session 之值.⑨(2026-12-15,ws1221)結果夾內其餘寫檔與清單檔之刪除亦經 wsemi,失敗政策逐站不變(見 R20):`.manifest.json`、`sys.json`、`report.txt` 以 `fsWriteTextAtomic(…, { createParent: false })` 寫入(上層資料夾不存在即失敗,維持改前「不重建結果夾」之流程;`.manifest.json` 之暫存檔清不掉者〔`leftovers`〕記日誌並列出路徑,因其含 session 之值),失敗拋 `writeError(<檔名>, 原因)`(`無法寫入 <檔名>: <原因>`,不帶路徑;`.manifest.json` 之失敗走 `finally` 釋放 session;`sys.json`、`report.txt` 之失敗同為 reject);清單檔之刪除以 `fsDeleteFileSafe`(他行程暫時持有時重試,不存在視為成功),失敗只記日誌 `無法刪除清單檔 …, 請手動刪除: <原因>`(不阻斷釋放,不留 `try/catch`——wsemi 契約為不拋錯);`k6.log` 遮蔽改寫(`maskFile`)亦原子寫入,失敗拋 `writeError`、原檔維持原內容.
+- 內容:①結果資料夾於取 session **之前**以非遞迴 `mkdir` 原子保留(同標籤加序號;並行呼叫不共用);`getSessions` 失敗(拋錯、空、元素非物件)時移除該空夾;回傳之陣列混有非物件者,其中之 session 物件先經 `releaseAndSave`(釋放、未能釋放者存檔,與 `finally` 同一函數)再 reject(2026-12-16;原未釋放即 reject).`getSessions` 回傳後,其後任何失敗(情境產生/格式、meta、k6 執行)皆經 `finally` 呼叫 `releaseSessions`(`try` 之前只有 `collectSecrets` 純運算);報告產製在 `finally` 之後,不影響釋放.②`releaseSessions` **須回傳陣列**;拋錯或回傳非陣列(含 `undefined`、`false`、`0`、`''`)時,視為全部未能釋放(`pending` = 全部 session),記錄訊息(其中 session 之值已遮蔽),仍存檔,**不**遮蓋 try 區塊之原始錯誤.③`finally` 內各項(刪清單檔、釋放、存 pending、更新 meta)各自 `try/catch`,互不阻斷;存 pending 依序嘗試 `opt.fpPending`、結果資料夾內 `sessions_pending.json`,以 wsemi `fsWriteTextAtomic` 寫入(以寫入結果判成敗,不以錯誤訊息空否);**既有檔之內容不得遺失**(2026-12-29 起,`planPending`):先以 `fsReadJson` 讀既有檔,為 JSON 陣列者新內容接於其後,內容不合格或讀不到者不覆寫而改存同夾 `<檔名>_2<副檔名>` 起第一個不存在者;日誌指出實際寫入之位置(不帶路徑,只述序號),跨行程同時寫入同一檔不保證(README 已載).④`.manifest.json`(含 session 之值)於 `finally` 第一步即刪.⑤遮蔽見 R18.遮蔽清單於 `try` 內取得(session 取值拋錯亦釋放).⑥`fpPending` 之內容含 session 之值,README 提醒置於不入版控處;`.gitignore` 含 `sessions_pending*.json`、`.manifest.json` 為最後防線.⑦流程被強制終止(Ctrl+C)時 `finally` 不執行,為已知限制(見 §0).⑧`meta.json` 兩次寫入(首次於取 session 後、第二次於 `finally` 補 `nReleased`)皆經 wsemi `fsWriteTextAtomic`(同夾暫存檔後改名取代,不就地改寫):首次失敗於 `try` 內拋 `無法寫入 meta.json: <錯誤碼>`(帶 `code`,不帶路徑;走 `finally` 釋放 session 後 reject);第二次失敗只記「無法更新 meta.json」,舊檔完整保留,流程照常出報告;失敗路徑清除暫存檔.第二次之 `try/catch` 不可省:寫入器之結果物件只涵蓋寫入失敗,引數位置之 `JSON.stringify(maskDeep(meta, secrets))`(含使用方之 `meta` 值)仍可能同步拋錯,拋出 `finally` 即整輪結果遺失、原始錯誤被蓋掉;該例外之訊息記錄前先遮蔽 session 之值.⑨(2026-12-15,ws1221)結果夾內其餘寫檔與清單檔之刪除亦經 wsemi,失敗政策逐站不變(見 R20):`.manifest.json`、`sys.json`、`report.txt` 以 `fsWriteTextAtomic(…, { createParent: false })` 寫入(上層資料夾不存在即失敗,維持改前「不重建結果夾」之流程;`.manifest.json` 之暫存檔清不掉者〔`leftovers`〕記日誌並列出路徑,因其含 session 之值),失敗拋 `writeError(<檔名>, 原因)`(`無法寫入 <檔名>: <原因>`,不帶路徑;`.manifest.json` 之失敗走 `finally` 釋放 session;`sys.json`、`report.txt` 之失敗同為 reject);清單檔之刪除以 `fsDeleteFileSafe`(他行程暫時持有時重試,不存在視為成功),失敗只記日誌 `無法刪除清單檔 …, 請手動刪除: <原因>`(不阻斷釋放,不留 `try/catch`——wsemi 契約為不拋錯);`k6.log` 遮蔽改寫(`maskFile`)亦原子寫入,失敗拋 `writeError`、原檔維持原內容.
 - 盤點:`grep -n "releaseSessions\|\.manifest\|maskSecrets\|fpPending" src/WScanStress.mjs`;`git check-ignore -v sessions_pending.json .manifest.json`;`grep -nE "writeFileSync|rmSync|unlinkSync|existsSync" src/*.mjs`(須只剩 R20 站點表所列之「刻意不套」者).
 - 對應:`test/unit-WScanStress.test.mjs` 〈實跑〉之各案(釋放、遮蔽、pending、releaseSessions 拋錯);`test/unit-WScanStressFake.test.mjs`〈接線(假 k6)〉內之寫入/刪除失敗各案(`.manifest.json`、`sys.json`、`report.txt` 各兩案:磁碟已滿注入、位置被資料夾占住;結果夾被外力刪除;清單檔刪除失敗有碼/無碼;成功時結果夾只有預期之檔).
 
 ### R06 情境格式:檢核端須涵蓋 k6 腳本讀取之每個欄位
 
+- **執行語意**(2026-12-29 起,sx1833):
+  - `stay`:每秒以[開始時刻加 t 秒]為準等候,不累加請求耗時;輪到某秒時已超過該秒者,該秒之請求略過不補發(恰到者照送);總時間為 `sec` 秒加最後一次請求之餘下時間.
+  - 失敗之計法:`check.status` 列有 200～399 以外者,以 `http.expectedStatuses({ min: 200, max: 399 }, …所列者)` 作該請求之 `responseCallback`(只放寬不收緊;全在 200～399 內者不給,用 k6 預設).給有 `check.status` 而狀態碼不符且未被 k6 計為失敗者計入 `app_errors`,已計為失敗者不重複:每一筆不符之回應恰使 `http_req_failed`、`app_errors` 之一增加.未給 `check.status` 者以 `[200]` 檢核,得其他 2xx、3xx 只計 `checks` 失敗(刻意維持:使用方未表明預期之狀態碼,不使安全閘因此中止).
+  - `{{鍵}}`:鍵名為大括號以外之任意字元(前後空白不修剪),只取 session 之自有鍵;缺者維持原字面,並於取得 session 後以日誌提示一次(`countMissingKeys`,只列個數).可代入之值為字串與數值(`BigInt` 以 `stringifySessions` 寫為十進位字串).
+  - 本腳本印到主控台之文字不帶路徑(只印檔名);k6 自己固定印出之 `script: <腳本路徑>` 不在本套件控制之內,README 已載.
 - 內容:`src/k6Scenario.js` 讀取之欄位,`validateScenario` 須事先檢核,否則錯誤只在施壓開始後於 k6 內以執行期例外出現(迭代中止、無明確訊息).欄位表(讀取端 → 檢核端):
 
 | 欄位 | k6Scenario.js 讀取處 | validateScenario 檢核 |
@@ -35,7 +40,7 @@
 | `phases[].name` | `group(name)` | 給了則須為字串 |
 | `requests.steps` | `st.forEach`/`runBatch` | 非空陣列,每步為請求陣列 |
 | `requests.timer` | `new Trend(timer)`、`new Rate(timer_ok)`、物件鍵 | 識別字;不得為 k6 內建/本套件指標名或 `__proto__`,不得以 `_ok` 結尾 |
-| `stay.sec`/`ticks[].every`/`ticks[].reqs` | 逐秒迴圈 `t <= sec`、`t % every`、`reqs.push(...)` | 正整數/正整數/陣列(小數之 sec 會被截斷、小數之 every 無法整除) |
+| `stay.sec`/`ticks[].every`/`ticks[].reqs` | 逐秒迴圈 `t <= sec`(等候至 `t0 + t 秒`)、`t % every`、`reqs.push(...)` | 正整數/正整數/陣列(小數之 sec 會被截斷、小數之 every 無法整除) |
 | `sleep.sec` | `sleep()` | 非負數 |
 | `req.name` | 標籤、門檻、物件鍵 | 英數字、底線、點、冒號、連字號;不得為 `__proto__` |
 | `req.url` | `fill(url)` | 非空字串 |
@@ -48,7 +53,7 @@
 | 所有陣列(phases、steps、ticks、reqs、status、json、bodiesPerVu、levels、sessions) | `forEach`/`every`/`map` 會跳過稀疏陣列之空位 | 以 `Array.from` 逐索引檢核,空位視為未給(序列化後空位會變成 `null`) |
 
 - 盤點:`grep -nE "\b(r|ph|st|tk|c|q)\.[a-zA-Z]+" src/k6Scenario.js | grep -oE "\b(r|ph|st|tk|c|q)\.[a-zA-Z]+" | sort -u`(每一欄位須在上表).
-- 對應:`test/unit-scenario.test.mjs`.
+- 對應:`test/unit-scenario.test.mjs`、`test/unit-k6Scenario.test.mjs`(替身模組與虛擬時鐘)、`test/unit-WScanStress.test.mjs` 之〈真 k6: …〉4 案.
 
 ### R07 路徑與出檔位置
 
@@ -63,7 +68,7 @@
 
 ### R13 報告與對照:缺值、損毀與邊界
 
-- 內容:①某級 `summary.json` 不存在、損毀或內容非一般物件(陣列、`null`、字串、數值)時,`loadLevel` 回傳 `null`(不拋 SyntaxError),`buildReport` 仍列出該級並指向其 `k6.log`,不得把失敗的最後一級隱去;`sys.json` 損毀視為無資源記錄.②級距依人數數值排序(非字串序).③門檻值 `0` 為有效值,以型別判斷而非 truthy;「超過」門檻才標 ✗(恰等於不標),與 k6 腳本之 `<=` 門檻一致.④數值欄位無值時以 `0` 列(`|| 0`),不得印出 `null`/`undefined`/`Infinity`/`NaN`;`cpuOf` 於秒數非正時回 `null`.⑤`buildCompare` 遇彙總內無 `metrics` 拋明確錯誤;門檻段只在兩方皆有門檻結果且 ✓/✗ 改變時判改善或退步(缺值為無法對照).⑥`failStat` 之逐秒分佈取最近一次進度行之測試時間,屬約略值,報告已註明.⑦讀 JSON 經 wsemi `fsReadJson` 與 `readSummary`(`report.mjs` 單一擁有):讀不到或非合法 JSON 拋固定訊息(指名參數名 `fpIn`/`fpA`/`fpB`,不帶路徑與檔案內容,V20),系統錯誤碼保留於 `code`;內容非一般物件(含 `null`)同以固定訊息拒;`buildCompare` 之 `metrics` 非一般物件(含陣列)亦拒,既有 `彙總內無 metrics(…)` 只指名參數(`fpA`/`fpB`),不帶路徑.⑧結果夾之 `meta.json` 損毀或非物件時不拋,改為報告加一列註記(參數、情境、測試機、各行程欄從缺,分組 p95 之 ✗ 以預設門檻 2.00s 標示),各級照列.⑨`buildReport` 之 `fpIn` 以 `chkPath` 檢(空字串、含 NUL 等即拒),`fs.statSync` 失敗包為 `無法讀取 fpIn 指定之結果: <錯誤碼>`(保留 `code`,不帶路徑).⑩(2026-12-15,ws1221)`loadLevel`、`failStat`、`buildReport` 之「檔案是否存在」判斷經 wsemi `fsExists`,`failStat` 之讀 `k6.log` 經 `fsReadText`:有項目而讀取失敗(如該位置為資料夾)拋 `readError('k6.log', 原因)`(`無法讀取 k6.log: <錯誤碼>`,不帶路徑,保留 `code`;原為 Node 原生訊息,流程同為拋錯);`loadLevel(lv).fpLog` 於該位置為資料夾時仍為其路徑(存在即列);BOM 不處理(`fsReadText` 等同 `readFileSync(fp, 'utf8')`,與改前解析結果相同).`buildReport` 之 `fpIn` 判斷維持 `fs.statSync`(須保留系統錯誤碼,wsemi 之判斷只回布林;R20 刻意不套).
+- 內容:①某級 `summary.json` 不存在、損毀或內容非一般物件(陣列、`null`、字串、數值)時,`loadLevel` 回傳 `null`(不拋 SyntaxError),`buildReport` 仍列出該級並指向其 `k6.log`,不得把失敗的最後一級隱去;`sys.json` 損毀視為無資源記錄.②級距依人數數值排序(非字串序).③門檻值 `0` 為有效值,以型別判斷而非 truthy;「超過」門檻才標 ✗(恰等於不標),與 k6 腳本之 `<=` 門檻一致.④數值欄位無值時以 `0` 列(`|| 0`),不得印出 `null`/`undefined`/`Infinity`/`NaN`;`cpuOf` 於秒數非正時回 `null`.⑤`buildCompare` 遇彙總內無 `metrics` 拋明確錯誤;門檻段只在兩方皆有門檻結果且 ✓/✗ 改變時判改善或退步(缺值為無法對照).⑥`failStat` 之逐秒分佈取最近一次進度行之測試時間,屬約略值,報告已註明.⑦讀 JSON 經 wsemi `fsReadJson` 與 `readSummary`(`report.mjs` 單一擁有):讀不到或非合法 JSON 拋固定訊息(指名參數名 `fpIn`/`fpA`/`fpB`,不帶路徑與檔案內容,V20),系統錯誤碼保留於 `code`;內容非一般物件(含 `null`)同以固定訊息拒;`buildCompare` 之 `metrics` 非一般物件(含陣列)亦拒,既有 `彙總內無 metrics(…)` 只指名參數(`fpA`/`fpB`),不帶路徑.⑧結果夾之 `meta.json` 損毀或非物件時不拋,改為報告加一列註記(參數、情境、測試機、各行程欄從缺,分組 p95 之 ✗ 以預設門檻 2.00s 標示),各級照列;只有其 `scenario` 不合格式者(如被 `opt.meta` 之同名鍵覆寫)亦加一列註記,其餘照常.`sys.json` 不合格式(`samples` 非陣列、元素非物件、必要欄位非數值)者同損毀.逐層之取值見 R21.⑨`buildReport` 之 `fpIn` 以 `chkPath` 檢(空字串、含 NUL 等即拒),`fs.statSync` 失敗包為 `無法讀取 fpIn 指定之結果: <錯誤碼>`(保留 `code`,不帶路徑).⑩(2026-12-15,ws1221)`loadLevel`、`failStat`、`buildReport` 之「檔案是否存在」判斷經 wsemi `fsExists`,`failStat` 之讀 `k6.log` 經 `fsReadText`:有項目而讀取失敗(如該位置為資料夾)拋 `readError('k6.log', 原因)`(`無法讀取 k6.log: <錯誤碼>`,不帶路徑,保留 `code`;原為 Node 原生訊息,流程同為拋錯);`loadLevel(lv).fpLog` 於該位置為資料夾時仍為其路徑(存在即列);BOM 不處理(`fsReadText` 等同 `readFileSync(fp, 'utf8')`,與改前解析結果相同).`buildReport` 之 `fpIn` 判斷維持 `fs.statSync`(須保留系統錯誤碼,wsemi 之判斷只回布林;R20 刻意不套).
 - 盤點:`grep -n "|| 0\|?? " src/report.mjs`;`node node_modules/mocha/bin/mocha.js --no-parallel test/unit-report.test.mjs test/unit-compare.test.mjs`.
 - 對應:`unit-report.test.mjs`(〈無請求或無結果〉〈級距不完整、損毀與排序〉)、`unit-compare.test.mjs`.
 
@@ -87,7 +92,7 @@
 
 ### R18 session 值之遮蔽:單一遮罩器,寫入與印出之前遮蔽(2026-12-04,第 896 項)
 
-- 內容:①遮蔽規則只由 wsemi `genDiagStreamMasker` 擁有:`scenario.mjs` 之 `genSessionMasker(secrets)`(秘密項 `{ value, label: '<鍵>' }`,`credPatterns: false`——只遮 session 值,不依憑證樣式另遮),`maskSecrets`/`maskDeep`/`maskFile`/`releaseAll` 與 `runK6` 皆經它;不得另寫字串替換.②**k6 之輸出寫入 `k6.log` 與印到主控台之前遮蔽**:`runK6` 對 stdout、stderr 各用一個遮罩器,以列為單位寫入(跨塊之值整段遮蔽,兩串流不插入彼此之列中),結束時 flush 尾列;`WScanStress` 之 `finally` 內 `maskFile` 為第二道.③遮蔽清單須涵蓋 k6 讀到之值:併入 `JSON.parse(清單檔)` 之 sessions(`toJSON`、取值函數);於 `try` 內取得(取值拋錯亦釋放).④`meta.json`(`maskDeep`,先遮蔽再序列化)與 `report.txt`/回傳之 `report`(`maskSecrets`)亦遮蔽;`summary.json`、`sys.json` 為原始結果,不遮蔽(已知範圍).⑤超過 20000 字元之文字完整保留(串流遮罩器分段,不用截斷之 `maskDiagText`).⑥錯誤訊息先遮蔽再取首列(多列之值不露首列).
+- 內容:①遮蔽規則只由 wsemi `genDiagStreamMasker` 擁有:`scenario.mjs` 之 `genSessionMasker(secrets)`(秘密項 `{ value, label: '<鍵>' }`,`credPatterns: false`——只遮 session 值,不依憑證樣式另遮),`maskSecrets`/`maskDeep`/`maskFile`/`releaseAll` 與 `runK6` 皆經它;不得另寫字串替換.②**k6 之輸出寫入 `k6.log` 與印到主控台之前遮蔽**:`runK6` 對 stdout、stderr 各用一個遮罩器,以列為單位寫入(跨塊之值整段遮蔽,兩串流不插入彼此之列中),結束時 flush 尾列;`WScanStress` 之 `finally` 內 `maskFile` 為第二道.③遮蔽清單須涵蓋 k6 讀到之值:併入 `JSON.parse(清單檔)` 之 sessions(`toJSON`、取值函數);於 `try` 內取得(取值拋錯亦釋放).④`meta.json`(`maskDeep`,先遮蔽再序列化)與 `report.txt`/回傳之 `report`(`maskSecrets`)亦遮蔽;`maskDeep` 先取 JSON 表示再走訪(`Date` 為 ISO 字串、帶 `toJSON` 者依其結果;直接走訪會把 `Date` 寫成 `{}`);`summary.json`、`sys.json` 為原始結果,不遮蔽(已知範圍).遮蔽對象為字串與數值(含 `BigInt`)代入時之字串形式、長度 8 以上者;物件、陣列、布林不列入(2026-12-29 起含數值).⑤超過 20000 字元之文字完整保留(串流遮罩器分段,不用截斷之 `maskDiagText`).⑥錯誤訊息先遮蔽再取首列(多列之值不露首列).
 - 盤點:`grep -nE "genSessionMasker|maskSecrets|maskDeep|maskFile" src/*.mjs`;`grep -nE "ws\.write|process\.(stdout|stderr)\.write" src/*.mjs`(應只在 `k6.mjs` 之 `emit`).
 - 站點全集與判準:
 
@@ -137,10 +142,32 @@
 | `scenario.mjs` `maskFile` | `fsExists`+`fsReadText`+`fsWriteTextAtomic` | 讀、寫失敗皆拋(檔內可能仍含 session 之值,不靜默) | 已套 |
 | `k6.mjs` `locateK6Script` | `fsIsFile(p, { followLink: true })` | 找不到拋 | 已套(同名資料夾不再誤當腳本;連結跟進與改前一致:以替身使 `lstat` 回報為連結而 `stat` 仍為檔案驗之,不依賴建立符號連結之權限;另有真實符號連結案,無權限之機器印說明後略過) |
 | `report.mjs` `loadLevel`、`failStat`、`buildReport` 之 `meta.json` | `fsExists`;`failStat` 讀 `k6.log` 經 `fsReadText`+`readError` | `k6.log` 讀取失敗拋;`meta.json` 損毀加註記 | 已套 |
-| `capture.mjs` `fpBase` | `fsExists` | 讀不到或損毀記日誌、不比對 | 已套(懸空連結由靜默略過改為記日誌) |
+| `WScanStress.mjs` `planPending` 讀既有之未釋放清單 | `fsReadJson`、`fsExists` | 讀不到或非陣列者改存新檔,不覆寫 | 已套(2026-12-29) |
+| `capture.mjs` `fpBase` | `fsReadJson` | 讀不到、損毀或內容不合格式者記日誌、不比對 | 已套(懸空連結由靜默略過改為記日誌) |
 | `report.mjs` `buildReport` 之 `fs.statSync(fpIn)`、`fs.readdirSync` | 維持 | `statSync` 失敗包 `無法讀取 fpIn 指定之結果: <錯誤碼>`(須保留 errno) | 刻意不套(wsemi 之判斷只回布林,保不住錯誤碼) |
 | `WScanStress.mjs` 之 `fs.mkdirSync`(結果夾原子保留、各級夾)、`fs.rmdirSync`(移除空夾) | 維持 | 見 R04 ① | 刻意不套(非遞迴 `mkdir` 即原子保留之手段) |
 | `k6.mjs` `runK6` 之 `fs.createWriteStream(k6.log)` | 維持 | 串流 `error` reject(R05) | 刻意不套(串流逐列寫入,非整檔寫) |
 | `capture.mjs` `waitBody` | 維持自寫 | 逾時不拋錯 | 刻意不套(語意為逾時不拋,wsemi 無對應) |
 
 - 對應:`unit-WScanStressFake`(各站寫入/刪除失敗之流程與訊息、`sys.json` 內容與格式、`sys.json`/`report.txt`/清單檔寫入時上層資料夾被外力刪除而不重建、清單檔刪除失敗日誌指出路徑、`k6Path` 不存在之訊息、成功時結果夾無暫存與半份檔)、`unit-scenario`(`maskFile` 原子改寫與 BOM/換行保留、寫入失敗原檔不變、讀取失敗;`errReason`/`writeError`/`readError`)、`unit-report`(`k6.log` 為資料夾:`failStat` 與 `buildReport` 拋 `無法讀取 k6.log`,`loadLevel` 仍列路徑;`failStat` 之 `\r` 相接進度列;`loadLevel` 無 `metrics`;結果夾無 `meta.json` 不加註記)、`unit-k6`(`locateK6Script` 同名資料夾、連結)、`unit-fmt`(`g`、`ms`〔界線 999/1000〕、`pad`、`padL`)、`unit-report`/`unit-compare`(`fmt.mjs` 合併後輸出不變:既有案與 fixtures);對拍:改前改後成功路徑之輸出樹雜湊相同,失敗情境流程相同(報告記錄).
+
+### R21 外來之鍵與外來之內容:只取自有鍵,逐層檢形狀(2026-12-29,sx1833)
+
+- 內容:①以使用方或結果檔所給之文字為鍵查表者(`labels`、`procPorts`、計時與分組名、session 之鍵、回應之標頭與 JSON 路徑、日誌文字),只取自有鍵:Node 端經 `fmt.mjs` 之 `own`(或 `Object.hasOwn`),k6 腳本經其 `hasOwn`;累計次數者用 `Map`,不以一般物件累計.名為 `constructor`、`toString` 之分組、計時、行程照常寫入與顯示;`procPorts` 之 `__proto__` 於入口即拒(R03).②報告與對照讀自檔案之內容(`meta.json`、`sys.json`、`summary.json`)逐層檢形狀,不合者該項從缺或為 0,不拋錯:數值經 `g`(只回有限數字)、門檻經 `thsOf`、物件經 `objOf`、顯示名稱經 `labelOf`(只收文字與數字).③`report.mjs`、`capture.mjs` 具名匯出之輔助函數為公開可引用者,必須參數無效以 `invalid <參數>: must …` 拋 `Error`(V19),不得出現 Node 原生之 `TypeError` 或 `undefined` 之參數名.
+- 盤點:`grep -nE "\[(k|t|n|name|key|cur|kind)\]" src/*.mjs src/k6Scenario.js`(逐一確認鍵之來源:固定常數、已檢核之自有鍵,或經 `own`/`hasOwn`);`grep -nE "labels\[|procBefore\[|procAfter\[" src/*.mjs`(須無);`grep -nE "^export (const|function)" src/report.mjs src/capture.mjs src/compare.mjs`(逐一確認必須參數之檢核).
+- 站點全集與判準:
+
+| 站點 | 作法 | 判準 |
+| --- | --- | --- |
+| `fmt.mjs` `own`、`g`、`thsOf`、`labelOf` | 自有鍵與形狀檢核之單一擁有者 | 已套 |
+| `report.mjs` 之 `labels`、`procBefore`/`procAfter`、`meta.gate`、各指標 | `labelOf`、`own`、`g`、`thsOf` | 已套 |
+| `report.mjs` `failStat` 之型態與逐秒累計 | `Map` | 已套 |
+| `report.mjs` `loadLevel`(`sys.json`)、`buildReport`(`meta.json`) | `isSys`、`isScenarioMeta`、`objOf` | 已套 |
+| `compare.mjs` 之 `labels`、各指標、門檻 | `labelOf`、`g`、`thsOf` | 已套 |
+| `k6Scenario.js` `fill`、`getPath`、標頭比對 | `hasOwn`、`Object.keys` | 已套 |
+| `k6Scenario.js` 之 `BODIES`、`BODIES_PER_VU` | 無原型之物件,鍵已由 `validateScenario` 以 `Object.hasOwn` 檢核 | 已套 |
+| `report.mjs` `readSummary`、`loadLevel`、`namesOf`、`timersOf`;`capture.mjs` `maskUrlDef`、`diffCapture` | 必須參數之檢核 | 已套 |
+| `k6.mjs` `gateTriggered` 之 `m[k]` | 鍵為三個固定之指標名 | 不涉及 |
+| `procStat.mjs` `snapProcs`、`listSnapErrors` | 鍵來自已檢核之 `procPorts`(無 `__proto__`),以自有鍵寫入後才讀 | 不涉及 |
+
+- 對應:`unit-fmt`、`unit-report`〈各層形狀不合〉與〈名為 constructor …〉各案、`unit-compare`、`unit-k6Scenario`、`unit-config`(`__proto__`)、`unit-procStat`、`unit-WScanStressFake`(整輪).

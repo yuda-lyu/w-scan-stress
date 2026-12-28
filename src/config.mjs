@@ -71,6 +71,9 @@ const isDuration = (v) => typeof v === 'string' && DURATION_RE.test(v)
 // 結果資料夾名之時間段樣本: label 以「<時間>_<label>」成為一個資料夾名, 以此樣本併上 label 檢查組成之名
 const LABEL_PREFIX = '2000-01-01_0000_'
 
+// label 之長度上限(字元): 結果資料夾之路徑長度有上限
+const LABEL_MAX = 100
+
 
 /**
  * 檢核並整理opt之數值類參數(於下載k6、取session之前呼叫)，有誤即拋錯並指出鍵名(訊息為'invalid opt.<鍵>: must be <描述>'，不帶傳入之值)
@@ -85,23 +88,22 @@ const LABEL_PREFIX = '2000-01-01_0000_'
 export function normOpt(opt, rd = getOptReader('w-scan-stress', opt)) {
     const mode = rd.strictEnum('mode', 'level', ['level', 'smoke'])
 
-    let levels = [1]
-    if (mode !== 'smoke') {
-        //於 check 內複製一次: Array.from 將稀疏陣列之空位轉為 undefined 而被拒, 各元素只讀一次, 檢核之值即使用之值
-        let lv = DEFAULTS.levels
-        rd.strict('levels', DEFAULTS.levels, (v) => {
-            if (!Array.isArray(v)) return false
-            lv = Array.from(v)
-            return lv.length > 0
-        }, 'a non-empty array of positive integers')
-        levels = lv.map((v, i) => {
-            if (!iseint(v, { min: 1 })) throw new Error(`invalid opt.levels[${i}]: must be a positive integer`)
-            return cint(v)
-        })
-        //各級以人數命名輸出資料夾, 重複者會互相覆寫
-        const iDup = levels.findIndex((v, i) => levels.indexOf(v) !== i)
-        if (iDup >= 0) throw new Error(`invalid opt.levels[${iDup}]: must not duplicate an earlier level`)
-    }
+    //於 check 內複製一次: Array.from 將稀疏陣列之空位轉為 undefined 而被拒, 各元素只讀一次, 檢核之值即使用之值
+    let lv = DEFAULTS.levels
+    rd.strict('levels', DEFAULTS.levels, (v) => {
+        if (!Array.isArray(v)) return false
+        lv = Array.from(v)
+        return lv.length > 0
+    }, 'a non-empty array of positive integers')
+    const lvs = lv.map((v, i) => {
+        if (!iseint(v, { min: 1 })) throw new Error(`invalid opt.levels[${i}]: must be a positive integer`)
+        return cint(v)
+    })
+    //各級以人數命名輸出資料夾, 重複者會互相覆寫
+    const iDup = lvs.findIndex((v, i) => lvs.indexOf(v) !== i)
+    if (iDup >= 0) throw new Error(`invalid opt.levels[${iDup}]: must not duplicate an earlier level`)
+    //smoke 固定 1 位虛擬使用者: 給了之 levels 照樣檢核(免改回逐級時才發現有誤), 合格者不使用
+    const levels = mode === 'smoke' ? [1] : lvs
 
     const ramp = rd.strict('ramp', DEFAULTS.ramp, isDuration, DURATION_DESC)
     const dur = rd.strict('dur', DEFAULTS.dur, isDuration, DURATION_DESC)
@@ -115,28 +117,23 @@ export function normOpt(opt, rd = getOptReader('w-scan-stress', opt)) {
 
     const batchPerHost = rd.strictInt('batchPerHost', DEFAULTS.batchPerHost, { min: 1 }, 'a positive integer')
 
-    //gate 之子鍵以巢狀讀取; 未知之子鍵照原樣併入(連同 GATE 之鍵寫入 meta.json)
+    //gate 之子鍵以巢狀讀取; 未知之子鍵即拒(拼錯之門檻若靜默略過, 會以預設門檻施壓而不自知), 訊息只列可用之鍵名
     const gateIn = rd.strict('gate', undefined, isPlainObj, 'a readable object')
-    const rg = getOptReader('w-scan-stress', gateIn, { name: 'opt.gate' })
-    let extra = {}
-    try {
-        extra = Object.fromEntries(Object.keys(gateIn ?? {}).filter((k) => !Object.hasOwn(GATE, k)).map((k) => [k, gateIn[k]]))
-    }
-    catch {
-        throw new Error('invalid opt.gate: must be a readable object')
-    }
-    const gate = { ...GATE, ...extra }
+    const rg = getOptReader('w-scan-stress', gateIn, { name: 'opt.gate', known: Object.keys(GATE), rejectUnknown: true, nested: true })
+    const gate = { ...GATE }
     for (const k of ['failRate', 'appErrRate', 'p95Ms', 'nameP95Ms']) {
         gate[k] = rg.strictNum(k, GATE[k], { min: 0 }, 'a non-negative number')
     }
     gate.timeout = rg.strict('timeout', GATE.timeout, isDuration, DURATION_DESC)
 
-    //label: 未給或空字串取預設
+    //label: 未給或空字串取預設(級距相接; 逾長度上限者改為「首級-末級-級數」)
     const labelIn = rd.strict('label', '', (v) => typeof v === 'string', 'a string')
-    const label = labelIn === '' ? (mode === 'smoke' ? 'smoke' : levels.join('-')) : labelIn
+    const labelLv = levels.join('-')
+    const labelDef = labelLv.length > LABEL_MAX ? `${levels[0]}-${levels[levels.length - 1]}-${levels.length}` : labelLv
+    const label = labelIn === '' ? (mode === 'smoke' ? 'smoke' : labelDef) : labelIn
     if (chkPath(`${LABEL_PREFIX}${label}`, 'opt.label', { segment: true }) !== '') throw new Error('invalid opt.label: must be a single folder name without path separators, reserved characters, control characters or a trailing dot or space')
     //結果資料夾之路徑長度有上限
-    if (label.length > 100) throw new Error('invalid opt.label: must be at most 100 characters')
+    if (label.length > LABEL_MAX) throw new Error(`invalid opt.label: must be at most ${LABEL_MAX} characters`)
 
     //寫入目標: 非字串、空字串、純空白、含 NUL 即拒(wsemi chkPath, 訊息不帶值; dspec §11)
     rd.strictPath('fpPending', undefined, { nonBlank: true })
@@ -149,6 +146,8 @@ export function normOpt(opt, rd = getOptReader('w-scan-stress', opt)) {
     catch {
         throw new Error('invalid opt.procPorts: must be a readable object')
     }
+    //鍵 __proto__ 於其後以鍵名存取之處為原型而非資料, 不收; 其他鍵名(含 constructor 等)皆可
+    if (procEntries.some(([k]) => k === '__proto__')) throw new Error('invalid opt.procPorts: must not have a key named __proto__')
     const procPorts = Object.fromEntries(procEntries.map(([k, v]) => {
         if (!iseint(v, { use: 'port' })) throw new Error(`invalid opt.procPorts.${k}: must be an integer from 1 to 65535`)
         return [k, cint(v)]

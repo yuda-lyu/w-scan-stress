@@ -167,18 +167,20 @@ test()
     bodiesPerVu: { <鍵>: [<base64>, ...] }, //各虛擬使用者各自之二進位本體(第 i 位取第 (i - 1) % 長度 個)
     phases: [ //每位虛擬使用者每趟依序執行
         { kind: 'requests', name, timer, steps: [[req, ...], ...] }, //steps 依序執行, 同一步之請求並行; 給 timer 則記錄本階段所需之時間與是否全部成功(<timer>_ok)
-        { kind: 'stay', name, sec, ticks: [{ every, reqs: [req, ...] }] }, //停留 sec 秒(sec、every 為正整數), 第 t 秒發出 t 可被 every 整除之 ticks 之請求; 逐秒執行, 請求耗時亦計入停留時間
+        { kind: 'stay', name, sec, ticks: [{ every, reqs: [req, ...] }] }, //停留 sec 秒(sec、every 為正整數), 於開始後第 t 秒發出 t 可被 every 整除之 ticks 之請求(見下)
         { kind: 'sleep', sec },
     ],
 }
 ```
 
+- `stay` 之發送時刻以開始時刻加 t 秒為準，不累加請求之耗時；輪到某秒時已超過該秒者（前面之請求尚未回應），該秒之請求略過，不補發。總時間為 `sec` 秒加最後一次請求之餘下時間。
+
 | 請求（req）之欄位 | 說明 |
 | --- | --- |
 | `name` | 分組名稱（報告依此分列），英數字、底線、點、冒號或連字號 |
-| `method`、`url`、`headers` | 預設 `GET`；網址與標頭之 `{{變數}}` 以該虛擬使用者之 session 代入 |
-| `body` | 無、`{ ref }`（`bodies` 之鍵）、`{ refPerVu }`（`bodiesPerVu` 之鍵）或 `{ text }`（文字，可含 `{{變數}}`） |
-| `check` | `{ status: [200], header: { name, equals }, json: [{ path, equals }] }`，`equals` 必須給（標頭為字串；JSON 欄位為字串、有限數字、布林或 `null`）；狀態碼不符計入檢核失敗，狀態碼符合而標頭或 JSON 內容不符者另計入 `app_errors`（內容檢核失敗） |
+| `method`、`url`、`headers` | 預設 `GET`；網址與標頭之 `{{鍵}}` 以該虛擬使用者之 session 代入（見〈session 與遮蔽〉） |
+| `body` | 無、`{ ref }`（`bodies` 之鍵）、`{ refPerVu }`（`bodiesPerVu` 之鍵）或 `{ text }`（文字，可含 `{{鍵}}`） |
+| `check` | `{ status: [200], header: { name, equals }, json: [{ path, equals }] }`，`equals` 必須給（標頭為字串；JSON 欄位為字串、有限數字、布林或 `null`）。任一項不符即計入檢核失敗（報告〈失敗之檢核〉）；計入安全閘之哪一個比例見〈Options〉之安全閘。未給 `status` 者以 `[200]` 檢核 |
 
 #### Options
 | 參數 | 說明 |
@@ -187,31 +189,32 @@ test()
 | `scenario` | 情境物件，與 `buildScenario` 擇一（施壓前即檢查格式） |
 | `getSessions` | 取得 session 之函數，傳入虛擬使用者數 `n`，回傳 `n` 個 session 物件之陣列；預設不使用 session |
 | `releaseSessions` | 釋放 session 之函數，傳入 session 陣列，回傳未能釋放者之陣列（存於 `fpPending`）；拋錯或回傳非陣列時視為全部未能釋放 |
-| `fpPending` | 未能釋放之 session 之存檔路徑（含 session 之值，宜置於不入版控之處），預設結果資料夾之 `sessions_pending.json`；指定之路徑無法寫入時改存結果資料夾內；非字串、空字串、純空白或含 NUL 者即拒絕 |
+| `fpPending` | 未能釋放之 session 之存檔路徑（含 session 之值，宜置於不入版控之處），預設結果資料夾之 `sessions_pending.json`；非字串、空字串、純空白或含 NUL 者即拒絕。該檔已存在且內容為 JSON 陣列者，新內容接於其後；內容不合格或讀不到者不覆寫，改存同夾加序號之新檔（`<檔名>_2<副檔名>` 起）；無法寫入時改存結果資料夾內。實際寫入之位置印於日誌。多個行程同時寫入同一檔者不保證皆保留，請各給不同路徑 |
 | `mode` | `level`（預設，逐級）或 `smoke`（1 位虛擬使用者走 1 趟）；其他值（含大小寫不同、前後空白、空字串）即拒絕，不施壓 |
-| `levels` | 逐級之同時在線人數（正整數，不得重複），預設 `[10, 25, 50, 75, 100, 150, 200]` |
+| `levels` | 逐級之同時在線人數（正整數，不得重複），預設 `[10, 25, 50, 75, 100, 150, 200]`；`mode` 為 `smoke` 時不使用，但給了仍照同一規則檢核，無效即拒絕 |
 | `ramp`、`dur`、`gap` | 每級之爬升時間（預設 `30s`）、持續時間（預設 `3m`），皆為 k6 之時間格式，須帶單位（如 `30s`、`3m`、`1m30s`、`500ms`；k6 將裸數字視為毫秒，故不接受）；級間休息秒數（非負數，預設 `30`；`gap × 1000` 超過計時器上限 `2147483647` 者視為未給而取 `30`） |
 | `batchPerHost` | 同一步之請求對同一主機之並行連線數，預設 `6`（同瀏覽器） |
-| `gate` | 安全閘與門檻之覆寫，鍵為 `failRate`、`appErrRate`、`p95Ms`、`timeout`、`nameP95Ms`（預設見 `src/config.mjs` 之 `GATE`） |
-| `label` | 結果資料夾之標籤，不得含路徑分隔、檔名禁用字元或控制字元，尾端不得為點或空白，至多 100 字元，預設由模式與級距組成 |
+| `gate` | 安全閘與門檻之覆寫，鍵為 `failRate`、`appErrRate`、`p95Ms`、`timeout`、`nameP95Ms`（預設見 `src/config.mjs` 之 `GATE`）；給了其他鍵即拒絕 |
+| `label` | 結果資料夾之標籤，不得含路徑分隔、檔名禁用字元或控制字元，尾端不得為點或空白，至多 100 字元；預設為 `smoke` 或各級人數以 `-` 相接（如 `10-25-50`），相接逾 100 字元者為 `<首級>-<末級>-<級數>` |
 | `k6Path` | 指定之 k6 執行檔（`.cmd`、`.bat` 不收），給予則不經 `ensureBins` 取得（不下載、不校驗）；非字串即拒絕 |
 | `offline` | 不連網，只用快取與 `W_BIN_MIRROR` 鏡像內已備之 k6，預設 `false`（`true` 等同環境變數 `W_BIN_OFFLINE=1`）；非布林值即拒絕 |
-| `procPorts` | 記錄資源之行程鍵名對埠號，例如 `{ api: 8000 }`；依埠找監聽之行程（同一埠有多個行程監聽時取 PID 最小者），於每級施壓前、後各取樣一次（本機 OS 上 netstat 漏列新起之監聽，改以 `Get-NetTCPConnection` 確認，每埠每次約 1 秒）。無人監聽該埠者，`sys.json` 為 `null`、報告資源欄為 `-`；查詢本身失敗者，`sys.json` 為 `{ "error": "<原因>" }`（如 `監聽查詢失敗(netstat none, powershell timeout)`，只含固定詞彙與離開碼），並印於日誌、列於報告該級明細（壓測照常完成） |
-| `labels` | 請求分組、計時與行程之顯示名稱 |
-| `meta` | 附加於 meta.json 之使用方資訊物件，或於取得 session 與情境後產生之函數（傳入 `{ sessions, scenario }`；回傳值之判定同直接給值：非一般物件者不附加）；不得含 session 之值 |
+| `procPorts` | 記錄資源之行程鍵名對埠號，例如 `{ api: 8000 }`；依埠找監聽之行程（同一埠有多個行程監聽時取 PID 最小者），於每級施壓前、後各取樣一次（本機 OS 上 netstat 漏列新起之監聽，改以 `Get-NetTCPConnection` 確認，每埠每次約 1 秒）。無人監聽該埠者，`sys.json` 為 `null`、報告資源欄為 `-`；查詢本身失敗者，`sys.json` 為 `{ "error": "<原因>" }`（如 `監聽查詢失敗(netstat none, powershell timeout)`，只含固定詞彙與離開碼），並印於日誌、列於報告該級明細（壓測照常完成）。鍵名不得為 `__proto__`（即拒絕） |
+| `labels` | 請求分組、計時與行程之顯示名稱（文字或數字；其他型別之值視為未給） |
+| `meta` | 附加於 meta.json 之使用方資訊物件，或於取得 session 與情境後產生之函數（傳入 `{ sessions, scenario }`；回傳值之判定同直接給值：非一般物件者不附加）；不得含 session 之值。以其 JSON 表示寫入（`Date` 為 ISO 字串，帶 `toJSON` 者依其結果）；直接給物件而無法轉為 JSON（循環參照、`BigInt`）者，於取得 k6 與 session 之前拒絕 |
 | `quiet` | 不將 k6 之輸出顯示於主控台（一律寫入 k6.log），預設 `false`；顯示時 session 之值遮蔽為 `<鍵>` |
 | `debug`、`funLog` | `debug: true` 時，可省略之鍵（`gap` 超過上限、`quiet`、`labels`、`meta`）非預期而改用預設即輸出警告（交 `funLog(msg, { fn, reason, key })`，未給則 `console.warn`），預設 `false` |
 
-- `opt` 須為一般物件（只讀其自有屬性，每鍵只讀一次）；`undefined`、`null` 之鍵視為未給。決定施壓內容、寫入目標與執行方式之鍵（`mode`、`levels`、`ramp`、`dur`、`gap`、`batchPerHost`、`gate` 及其子鍵、`label`、`fpPending`、`procPorts`、`k6Path`、`offline`、情境與 session 之函數）給了而無效或讀取拋錯即拒絕；`quiet`、`labels`、`meta` 非預期者視為未給。`levels`、`gap`、`batchPerHost`、`gate` 之門檻與 `procPorts` 之值收數字與十進位數字字串（轉為數字使用），不收布林、`'0x10'` 等寫法。`gate`、`procPorts`、情境內之物件欄位與 session 須為一般物件（類別實例、`Map` 等不收）。
-- 拒絕訊息與主控台輸出不帶傳入之值與使用者之路徑：`opt` 之鍵格式為 `invalid opt.<鍵>: must …`（陣列帶索引，如 `invalid opt.levels[1]: …`），情境為 `invalid <位置>: must …`（位置以索引與鍵名指出，如 `invalid phases[0].steps[0][1].url: must be a non-empty string`）。主控台上之報告副本，其首列之結果資料夾路徑改為提示（`report.txt` 與回傳之 `report` 不變）。
+- `opt` 須為一般物件（只讀其自有屬性，每鍵只讀一次）；`undefined`、`null` 之鍵視為未給。決定施壓內容、寫入目標與執行方式之鍵（`mode`、`levels`、`ramp`、`dur`、`gap`、`batchPerHost`、`gate` 及其子鍵、`label`、`fpPending`、`procPorts`、`k6Path`、`offline`、情境與 session 之函數）給了而無效或讀取拋錯即拒絕；`quiet`、`labels`、`meta` 非預期者視為未給（`meta` 為一般物件而無法轉為 JSON 者即拒絕）。`levels`、`gap`、`batchPerHost`、`gate` 之門檻與 `procPorts` 之值收數字與十進位數字字串（轉為數字使用），不收布林、`'0x10'` 等寫法。`gate`、`procPorts`、情境內之物件欄位與 session 須為一般物件（類別實例、`Map` 等不收）。
+- 拒絕訊息與主控台輸出不帶傳入之值與使用者之路徑：`opt` 之鍵格式為 `invalid opt.<鍵>: must …`（陣列帶索引，如 `invalid opt.levels[1]: …`），情境為 `invalid <位置>: must …`（位置以索引與鍵名指出，如 `invalid phases[0].steps[0][1].url: must be a non-empty string`）。主控台上之報告副本，其首列之結果資料夾路徑改為提示（`report.txt` 與回傳之 `report` 不變）。k6 自己之輸出不在此限：`quiet: false` 時，k6 固定印出之執行資訊含其腳本之完整路徑（`script: …`）；不要印出者給 `quiet: true`。
 
-- 安全閘：連線失敗比例超過 5%、內容檢核失敗比例超過 5%，或全部請求 95% 之回應時間超過 8 秒（恰等於上限不算超過；上限設為 `0` 即零容忍），即中止該級（20 秒後開始判斷）且不再加壓；該級無有效彙總（k6 未完整結束）亦視為觸發；單一請求逾 60 秒未回應視為失敗。各分組 95% 之回應時間超過 2 秒者於報告標示，不中止。
+- 安全閘：連線失敗比例超過 5%、內容檢核失敗比例超過 5%，或全部請求 95% 之回應時間超過 8 秒（恰等於上限不算超過；上限設為 `0` 即零容忍），即中止該級（20 秒後開始判斷）且不再加壓；該級無有效彙總（k6 未完整結束）亦視為觸發；單一請求逾 60 秒未回應視為連線失敗。各分組 95% 之回應時間超過 2 秒者於報告標示，不中止。
+- 兩個失敗比例之計法：狀態碼為 200～399 或列於該請求之 `check.status` 者為成功，其餘（含未取得回應）計入連線失敗，故預期之 4xx、5xx 列於 `check.status` 即不計為連線失敗。給有 `check.status` 而狀態碼不符、又未計入連線失敗者（如預期 201 而得 200），以及狀態碼符合而標頭或 JSON 內容不符者，計入內容檢核失敗；每一筆不符之回應只計入其中一個比例。未給 `check.status` 者得 200 以外之 2xx、3xx，只列於報告〈失敗之檢核〉，不計入兩個比例。
 - 回傳 `{ fdRun, report, levels, pending }`：`levels` 為各級之 `{ vus, code, gate }`，`pending` 為未能釋放之 session。
 - 結果資料夾名 `<時間>_<標籤>`（同名已存在者再加 `_2` 等序號）之 `<時間>` 為本機時間 `YYYY-MM-DD_HHmm`（經 wsemi 之 `date2str` 取得；偏移含秒之歷史地方平時，偏移取最接近之整分後換算，時間可能與主機時鐘差 1 分鐘）；`meta.json` 之 `time` 預設為同一時刻之 UTC（ISO 8601，如 `2026-10-18T11:11:00.000Z`）。系統時間無效、或換算後之本機年份超出 0000～9999（系統時鐘異常）時，於取得 k6、取 session、建立結果資料夾之前拒絕。
 - 參數與固定之情境於下載 k6、取 session 之前即檢查，格式有誤直接拋錯並指出欄位（含 `ramp`／`dur` 之時間格式、`procPorts` 之埠號、情境中 `check` 等欄位之型別），不會等到施壓開始才失敗。
 
 #### session 與遮蔽
-各 session 為一個物件，其值以 `{{鍵}}` 代入請求；第 i 位虛擬使用者取第 `(i - 1) % 長度` 個。含 session 之清單檔於結束時刪除；長度 8 以上之 session 值（含寫入清單檔、即 k6 實際讀到之值，及其 JSON 一、兩層跳脫形，如 k6 失敗請求日誌中之網址）遮蔽為 `<鍵>`：k6 之 stdout／stderr 各經 wsemi 之 `genDiagStreamMasker` 逐列遮蔽後寫入 k6.log 與主控台（跨塊之值整段遮蔽，兩串流不互相插入列中），meta.json 與 report.txt 亦遮蔽（鍵名超過 62 字元或含控制字元者以 `***` 取代）。只遮 session 之值，不依樣式另遮其他文字。summary.json 與 sys.json 為 k6 與取樣之原始結果，不另遮蔽。
+各 session 為一個物件，其值以 `{{鍵}}` 代入請求之網址、標頭與文字本體；第 i 位虛擬使用者取第 `(i - 1) % 長度` 個。可代入之值為字串與數值（含 `BigInt`，以十進位數字代入）；鍵名可為大括號以外之任意字元（前後空白不修剪），只認 session 之自有鍵。情境所引用而 session 沒有之鍵維持原字面送出，並於日誌提示一次（只列鍵名之個數）。含 session 之清單檔於結束時刪除；字串形式長度 8 以上之 session 值（字串與數值；含寫入清單檔、即 k6 實際讀到之值，及其 JSON 一、兩層跳脫形，如 k6 失敗請求日誌中之網址）遮蔽為 `<鍵>`：k6 之 stdout／stderr 各經 wsemi 之 `genDiagStreamMasker` 逐列遮蔽後寫入 k6.log 與主控台（跨塊之值整段遮蔽，兩串流不互相插入列中），meta.json 與 report.txt 亦遮蔽（鍵名超過 62 字元或含控制字元者以 `***` 取代）。只遮 session 之值，不依樣式另遮其他文字。summary.json 與 sys.json 為 k6 與取樣之原始結果，不另遮蔽。
 
 取得 session 後任何失敗（情境格式有誤、k6 執行失敗等）皆會呼叫 `releaseSessions`，其拋錯不會遮蓋原本的錯誤；`getSessions` 回傳之陣列混有非物件者時，其中之 session 物件先釋放再拒絕。執行中以 Ctrl+C 等方式強制終止行程時則無法釋放，且結果資料夾內的 `.manifest.json`（含 session 之值；恰於寫入途中被終止者為 `.manifest.json.<編號>.tmp`）會留存，須自行處理。
 
@@ -251,6 +254,28 @@ catch (err) {
 - 更新 k6（維護者）：`node toolg/genBinManifest.mjs`（查 k6 官方最新版 → 下載 Windows zip 與廠商公告之 checksums 檔 → 核對 sha256、大小 → 自算解出之 `k6.exe` 之校驗值 → 寫入 `bin/manifest.json`）；`--tag v2.3.0` 指定版本，`--dry` 乾跑（不寫檔，只印結果與相對現行清單之差異）。產生後跑測試，再推 GitHub 主幹即生效；包內基準清單於下次發布時更新。
 
 #### Breaking changes
+- **Load and safety gate** (versions later than 1.0.83; results are not directly comparable with results of earlier versions when one of these applies):
+  - `stay`: a request is sent t seconds after the start of the phase; the time spent waiting for responses is no longer added to the wait. When a second has already passed because a response was slow, the requests of that second are skipped. Before: each second waited one more second after the previous responses, so slow responses made the stay longer and the number of requests per minute lower. What to do: nothing in the scenario; run the baseline again before comparing.
+  - A status code listed in `check.status` is no longer counted as a failed connection, even when it is 4xx or 5xx. Before: an expected 403 counted as a failure and could trigger the safety gate. What to do: remove any `gate.failRate` that was raised to work around this.
+  - A response whose status code is 200 to 399 but not in the given `check.status` (for example 200 when 201 is expected) now counts in `app_errors` and can trigger the safety gate. Before: it only appeared in the list of failed checks and the load kept increasing. What to do: list every status code that is acceptable. Requests without `check.status` are not affected.
+- **Options and results** (versions later than 1.0.83):
+  - `gate` with a key other than `failRate`, `appErrRate`, `p95Ms`, `timeout` and `nameP95Ms` is rejected (`invalid opt.gate: must only have keys …`). Before: the key was copied to `meta.json` and had no effect, so a misspelled threshold was not noticed. What to do: correct or remove the key; put your own information in `meta`.
+  - `levels` is checked in `smoke` mode as well. Before: it was not read. What to do: correct or remove it.
+  - `procPorts` with a key named `__proto__` is rejected. Before: the process was missing from the results. What to do: use another key.
+  - `meta` given as an object that cannot be converted to JSON (circular reference, `BigInt`) is rejected with `invalid opt.meta: must be an object that can be converted to JSON` before k6 and the sessions are obtained. Before: the run failed after the sessions had been obtained. What to do: convert the values to text first.
+  - `meta`: a `Date`, a `Buffer` or an object with `toJSON` is written to `meta.json` in its JSON form. Before: a `Date` was written as `{}`. What to do: nothing, unless a reader depends on the old form.
+  - `labels`: a value that is neither text nor a number is ignored. Before: it was shown as `[object Object]`. What to do: give text.
+  - Default folder name: when the joined `levels` are longer than 100 characters, the name is `<first>-<last>-<count>`. Before: such a run was rejected unless `label` was given.
+  - `fpPending`: when the file already exists and holds a JSON array, the new sessions are added after the existing ones; when its content is something else or cannot be read, a new file with a number (`<name>_2<ext>`) is written next to it. Before: the file was overwritten and the earlier sessions were lost. What to do: delete the file after releasing the sessions in it, and read the path from the log when a number was added.
+  - `{{key}}` accepts any characters except braces, including spaces, dashes and non-Latin letters, and only the session's own keys. Before: only letters, digits and underscores were replaced. What to do: rename the key if a request must contain such text literally.
+  - Session values that are numbers (including `BigInt`) and have 8 or more characters are masked in `k6.log`, `meta.json` and the report. Before: only text values were masked. `BigInt` values are accepted; before, the run failed.
+  - Console: the line printed by the k6 script of this package when a level ends shows `summary.json` without its folder.
+- **Capture and report functions** (versions later than 1.0.83; not exported by the main function):
+  - `capture`: the binary body of a request is matched to that request only. Before: with more than one document or frame, a request could be recorded with the body of another one. What to do: capture again if a page was reloaded or used frames with binary bodies.
+  - `maskUrlDef` changes only the masked values; the path and the rest of the query string are kept as they are. Before: when a value was masked, the whole query string was encoded again (`%20` became `+`) and only one of several parameters with the same name was kept. What to do: capture the baseline again if `diff` shows only such differences.
+  - `maskUrlDef`, `diffCapture`, `loadLevel`, `readSummary`, `namesOf` and `timersOf` throw `invalid <name>: must …` for an invalid required argument. Before: a native `TypeError`, or a wrong result.
+  - `fpBase` whose content is not a capture result is reported in the log and the comparison is skipped. Before: `capture` failed after the result had been written.
+  - `loadLevel` returns `sys: null` when the content of `sys.json` does not have the expected form. Before: the report failed.
 - **File errors** (versions later than 1.0.81, with wsemi 1.9.128):
   - An error for a result file that cannot be written because of what is at its path now has a `code`, for example `EISDIR` when a folder is there. The message is the same. Before: there was no `code`. What to do: read `err.code` for the reason.
   - A `fdOut`, `opt.fpPending` or `fpOut` with a part that ends with a dot or a space, or that is a reserved device name without an extension (`CON`, `NUL`, …), is refused when the first file is written: `… invalid fp: must not contain a name that is reserved on Windows or ends with a dot or space`. Before: the files were written, but most other programs could not open or delete them. What to do: use another name.
@@ -345,6 +370,8 @@ let r = await capture('./test/capture.json', {
 步驟執行失敗時印出訊息並繼續後續步驟，失敗之階段記於 `failedSteps`（亦存於擷取結果），可據以判斷擷取是否完整。
 
 - `opt` 各鍵一律嚴格讀取：未給（`undefined`、`null`）取預設，給了而無效或讀取拋錯即以 `invalid opt.<鍵>: must …` 拒絕（如 `invalid opt.steps[0].run: must be a function`；不帶傳入之值），先於啟動瀏覽器與寫檔。`origins` 之元素須為來源之標準寫法（`https://example.com:8080`，不帶路徑與尾斜線）；給了 `launchBrowser` 則不讀 `headless`、`browserChannel`、`executablePath`。
+- 網頁以 `XMLHttpRequest` 送出之二進位本體，以整次擷取內唯一之編號與請求對應（多個文件、框架各自之請求不互相混用），取用後即釋放；瀏覽器介面不提供重新導向（307、308）後之請求編號，該請求之本體可能為空。
+- 未給 `maskUrl` 時，網址之查詢參數名含 `token`、`key`、`secret`、`password`、`auth` 者，其值改為 `<masked>`（同名多個全部遮蔽），路徑與其餘查詢字串逐字保留。
 - 瀏覽器之錯誤以 `<動作>失敗(<錯誤碼>)` 拒絕（如 `啟動瀏覽器失敗(E_LAUNCH)`；無錯誤碼者為 `未知原因`），不帶原文（可能含本機路徑）；錯誤碼在 `err.code`，原始錯誤在 `err.cause`（可能含本機路徑，記錄時自行斟酌）。使用方注入之函數自拋之錯誤原樣拋出。
 
 #### 報告與對照
@@ -355,6 +382,9 @@ import { buildCompare } from 'w-scan-stress/src/compare.mjs'
 console.log(buildReport('./test/output/<結果資料夾>')) //各級總覽、計時、各分組p95對照與各級明細
 console.log(buildCompare('<前>/vus050/summary.json', '<後>/vus050/summary.json', { labA: '改善前', labB: '改善後' })) //相同參數之兩次結果對照
 ```
+
+- 結果資料夾內之檔案損毀或內容不合格式時，只有該部分從缺，其餘照常：`meta.json`（或僅其 `scenario`）於報告加一列註記，`sys.json` 視為無資源記錄，`summary.json` 則列出該級並指向其 `k6.log`。
+- 兩個模組所匯出之函數，必須參數無效時以 `invalid <參數>: must …` 拋錯。
 
 #### Notes
 - 施壓期間勿進行其他測試或重啟受測之服務，否則結果失真。
