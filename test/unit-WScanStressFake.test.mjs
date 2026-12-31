@@ -376,7 +376,7 @@ describe('WScanStress: 接線(假 k6)', function () {
         let fpPending = path.join(fdp, 'pending.json')
         let id = 9988776655
         let big = 987654321098765432n
-        let { r, out, err } = await pendIt(fdp, fpPending, { quiet: false, getSessions: async () => [{ id, big, n: 1234567 }], meta: { note: `user ${id} / ${big} / 1234567` } })
+        let { r, out, err } = await pendIt(fdp, fpPending, { quiet: false, getSessions: async () => [{ id, big, n: 1234567 }], meta: () => ({ note: `user ${id} / ${big} / 1234567`, id, list: [{ big }], n: 1234567 }) })
         let log = fs.readFileSync(path.join(r.fdRun, 'smoke', 'k6.log'), 'utf8')
         let meta = fs.readFileSync(path.join(r.fdRun, 'meta.json'), 'utf8')
         for (let [name, t] of [['console', out + err], ['k6.log', log], ['meta.json', meta], ['report', r.report]]) {
@@ -386,6 +386,8 @@ describe('WScanStress: 接線(假 k6)', function () {
         assert.ok(log.includes('id=<id>&big=<big>&n=1234567 end'), log)
         //規則: 長度不足 8 者不遮蔽
         assert.equal(JSON.parse(meta).note, 'user <id> / <big> / 1234567')
+        //規則: 以數字(含 BigInt)寫入 meta 者亦遮蔽
+        assert.deepStrictEqual([JSON.parse(meta).id, JSON.parse(meta).list, JSON.parse(meta).n], ['<id>', [{ big: '<big>' }], 1234567])
         //規則: 含 BigInt 之 session 照常交給 k6 與存檔(以字串形式)
         assert.deepStrictEqual(JSON.parse(fs.readFileSync(fpPending, 'utf8')), [{ id, big: String(big), n: 1234567 }])
     })

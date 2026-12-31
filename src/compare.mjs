@@ -2,6 +2,7 @@
 // 分組與計時皆取自兩次之彙總本身; 兩次須為相同參數(相同在線人數、持續時間、情境)才可直接對照
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import chkPath from 'wsemi/src/chkPath.mjs'
+import chkValue from 'wsemi/src/chkValue.mjs'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import { GATE_METRICS } from './config.mjs'
 import { namesOf, timersOf, readSummary } from './report.mjs'
@@ -10,17 +11,33 @@ import { labelOf, thsOf, g, ms, pad, padL } from './fmt.mjs'
 
 const uniq = (a, b) => [...new Set([...a, ...b])]
 
+//keyOf、isSent, 請求分組之指標鍵與是否有發出(各分組 p95 與門檻兩段共用; 彙總對未發出之分組仍列有次數為 0 之統計與門檻結果)
+const keyOf = (n) => `http_req_duration{name:${n}}`
+const isSent = (m, n) => g(m, keyOf(n), 'count') > 0
+
+//isNone, 沒有值
+const isNone = (v) => v === undefined || v === null || v === ''
+
+//mustNum, 給了而非有限數字(數字字串可)者拋錯
+const mustNum = (v, name) => {
+    const r = chkValue(v, 'N2', name)
+    if (!r.ok) throw new Error(r.msg)
+}
+
 
 /**
  * 改善倍數之文字
  *
- * @param {Number} a 輸入前值
- * @param {Number} b 輸入後值
+ * @param {Number} a 輸入前值，undefined、null、空字串為沒有值
+ * @param {Number} b 輸入後值，同上
  * @param {Boolean} [lower=true] 輸入是否數值越小越好(延遲為true、吞吐為false)，預設true
- * @returns {String} 回傳改善、退步或持平之文字
+ * @returns {String} 回傳改善、退步或持平之文字，任一值沒有值或為0則回傳-
+ * @throws {Error} a或b給了而非有限數字(數字字串可)時拋錯(invalid a: must be a valid number)
  */
 export function ratio(a, b, lower = true) {
-    if (a === null || b === null || a === undefined || b === undefined || a === 0 || b === 0) return '-'
+    if (!isNone(a)) mustNum(a, 'a')
+    if (!isNone(b)) mustNum(b, 'b')
+    if (!Number(a) || !Number(b)) return '-'
     const r = lower ? a / b : b / a
     if (r >= 1.05) return `${r.toFixed(2)}x 改善`
     if (r <= 0.95) return `${(1 / r).toFixed(2)}x 退步`
@@ -92,8 +109,7 @@ export function buildCompare(fpA, fpB, opt = {}) {
     p('=== 各分組 p95 ===')
     p(pad('分組', 20) + padL(labA, 12) + padL(labB, 12) + '   對照')
     for (const n of names) {
-        const k = `http_req_duration{name:${n}}`
-        const [av, bv] = [A, B].map((m) => g(m, k, 'count') ? { p95: g(m, k, 'p(95)') } : null) //未發出者為 null
+        const [av, bv] = [A, B].map((m) => isSent(m, n) ? { p95: g(m, keyOf(n), 'p(95)') } : null) //未發出者為 null
         if (!av && !bv) continue
         if (!av || !bv) {
             p(pad(n, 20) + padL(av ? ms(av.p95) : '(未發出)', 12) + padL(bv ? ms(bv.p95) : '(未發出)', 12) + '   (無法對照)')
@@ -105,13 +121,16 @@ export function buildCompare(fpA, fpB, opt = {}) {
 
     p('=== 門檻 ===')
     for (const n of names) {
-        const k = `http_req_duration{name:${n}}`
-        const [ta, tb] = [A, B].map((m) => thsOf(m, k)[0])
-        if (!ta || !tb) continue //任一方無門檻結果(如該分組未發出)無法對照, 不判為改善或退步
-        const sa = ta[1].ok ? '✓' : '✗'
-        const sb = tb[1].ok ? '✓' : '✗'
-        if (sa === sb) continue
-        p(`  ${pad(n, 20)} ${labA}=${sa}  ${labB}=${sb}  ${sa === '✗' && sb === '✓' ? '<= 已改善' : '<= 已退步'}`)
+        const [sa, sb] = [A, B].map((m) => {
+            if (!isSent(m, n)) return '(未發出)'
+            const th = thsOf(m, keyOf(n))[0]
+            return th ? (th[1].ok ? '✓' : '✗') : ''
+        })
+        if (!sa || !sb || sa === sb) continue //任一方有發出而無門檻結果者, 與兩方狀態相同(含皆未發出)者不列
+        let how = '(無法對照)' //任一方未發出者, 不判為改善或退步
+        if (sa === '✗' && sb === '✓') how = '<= 已改善'
+        if (sa === '✓' && sb === '✗') how = '<= 已退步'
+        p(`  ${pad(n, 20)} ${labA}=${sa}  ${labB}=${sb}  ${how}`)
     }
     for (const k of GATE_METRICS) {
         const tb = new Map(thsOf(B, k))

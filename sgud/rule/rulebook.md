@@ -82,7 +82,7 @@
 | R06 | `unit-scenario.test.mjs`、`unit-k6Scenario.test.mjs`、`unit-WScanStress.test.mjs` | `validateScenario` 各案(型別、equals、稀疏陣列、原型名稱、base64);〈各欄無效〉逐站釘住全部拒絕訊息(`invalid <位置>: must …`);k6 腳本以替身模組與虛擬時鐘執行(`test/tools/k6Stub.mjs`:`stay` 之發送時刻、`{{鍵}}`、兩個失敗比例、印出之文字);真 k6 之 4 案(1 位虛擬使用者 1 趟) |
 | R13 | `unit-report.test.mjs`、`unit-compare.test.mjs` | fixtures 在 `test/fixtures/run`(唯讀,有雜湊快照);級距不完整/損毀/排序/零門檻/邊界 |
 | 擷取 | `unit-capture.test.mjs` | 實擷需受管之 headless shell(`await wpw.ensureChromium()` 取得);事件處理用假瀏覽器(階段歸屬、事件錯誤、排空、fpBase);各鍵之嚴格讀取(先於啟動瀏覽器、起子行程與寫檔);瀏覽器介面之錯誤(固定文字加錯誤碼、`cause`) |
-| R21 | `unit-fmt`、`unit-report`、`unit-compare`、`unit-k6Scenario`、`unit-config`、`unit-WScanStressFake` | 名為 `constructor`、`toString` 等之分組、計時、行程、session 鍵;`meta.json`、`sys.json`、`summary.json` 各層形狀不合;公開輔助函數之必須參數 |
+| R21 | `unit-fmt`、`unit-report`、`unit-compare`、`unit-k6Scenario`、`unit-config`、`unit-WScanStressFake` | 名為 `constructor`、`toString` 等之分組、計時、行程、session 鍵;`meta.json`、`sys.json`、`summary.json` 各層形狀不合;公開輔助函數之必須參數(含沒有值與無效之分別);`scenario` 各階段之內容 |
 | R22 | `unit-capBody.test.mjs`、`unit-capture.test.mjs` | 頁面腳本(以替身之 `XMLHttpRequest` 執行)、暫存表之認領、取用、釋放、清空;兩份文件與框架之實擷;釋放後無殘留;排空之等候數與請求數成正比 |
 | R16 | `unit-pwOnly.test.mjs`、`unit-capture.test.mjs` | 無直接匯入 playwright/playwright-core 與 `package.json` 宣告;預設啟動點經 w-playwright(`setBrowserTypeForTest` 替身,不啟動瀏覽器)、通道與執行檔轉傳、注入、缺檔 `E_BROWSER_MISSING` |
 | R17 | `unit-dateTime.test.mjs` | 結果資料夾時間段與 `meta.time`(多時區、邊界、單一時刻、時間無法表示之拒絕)、清單工具之預設查得日 |

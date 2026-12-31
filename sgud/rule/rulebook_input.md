@@ -68,7 +68,7 @@
 
 ### R13 報告與對照:缺值、損毀與邊界
 
-- 內容:①某級 `summary.json` 不存在、損毀或內容非一般物件(陣列、`null`、字串、數值)時,`loadLevel` 回傳 `null`(不拋 SyntaxError),`buildReport` 仍列出該級並指向其 `k6.log`,不得把失敗的最後一級隱去;`sys.json` 損毀視為無資源記錄.②級距依人數數值排序(非字串序).③門檻值 `0` 為有效值,以型別判斷而非 truthy;「超過」門檻才標 ✗(恰等於不標),與 k6 腳本之 `<=` 門檻一致.④數值欄位無值時以 `0` 列(`|| 0`),不得印出 `null`/`undefined`/`Infinity`/`NaN`;`cpuOf` 於秒數非正時回 `null`.⑤`buildCompare` 遇彙總內無 `metrics` 拋明確錯誤;門檻段只在兩方皆有門檻結果且 ✓/✗ 改變時判改善或退步(缺值為無法對照).⑥`failStat` 之逐秒分佈取最近一次進度行之測試時間,屬約略值,報告已註明.⑦讀 JSON 經 wsemi `fsReadJson` 與 `readSummary`(`report.mjs` 單一擁有):讀不到或非合法 JSON 拋固定訊息(指名參數名 `fpIn`/`fpA`/`fpB`,不帶路徑與檔案內容,V20),系統錯誤碼保留於 `code`;內容非一般物件(含 `null`)同以固定訊息拒;`buildCompare` 之 `metrics` 非一般物件(含陣列)亦拒,既有 `彙總內無 metrics(…)` 只指名參數(`fpA`/`fpB`),不帶路徑.⑧結果夾之 `meta.json` 損毀或非物件時不拋,改為報告加一列註記(參數、情境、測試機、各行程欄從缺,分組 p95 之 ✗ 以預設門檻 2.00s 標示),各級照列;只有其 `scenario` 不合格式者(如被 `opt.meta` 之同名鍵覆寫)亦加一列註記,其餘照常.`sys.json` 不合格式(`samples` 非陣列、元素非物件、必要欄位非數值)者同損毀.逐層之取值見 R21.⑨`buildReport` 之 `fpIn` 以 `chkPath` 檢(空字串、含 NUL 等即拒),`fs.statSync` 失敗包為 `無法讀取 fpIn 指定之結果: <錯誤碼>`(保留 `code`,不帶路徑).⑩(2026-12-15,ws1221)`loadLevel`、`failStat`、`buildReport` 之「檔案是否存在」判斷經 wsemi `fsExists`,`failStat` 之讀 `k6.log` 經 `fsReadText`:有項目而讀取失敗(如該位置為資料夾)拋 `readError('k6.log', 原因)`(`無法讀取 k6.log: <錯誤碼>`,不帶路徑,保留 `code`;原為 Node 原生訊息,流程同為拋錯);`loadLevel(lv).fpLog` 於該位置為資料夾時仍為其路徑(存在即列);BOM 不處理(`fsReadText` 等同 `readFileSync(fp, 'utf8')`,與改前解析結果相同).`buildReport` 之 `fpIn` 判斷維持 `fs.statSync`(須保留系統錯誤碼,wsemi 之判斷只回布林;R20 刻意不套).
+- 內容:①某級 `summary.json` 不存在、損毀或內容非一般物件(陣列、`null`、字串、數值)時,`loadLevel` 回傳 `null`(不拋 SyntaxError),`buildReport` 仍列出該級並指向其 `k6.log`,不得把失敗的最後一級隱去;`sys.json` 損毀視為無資源記錄.②級距依人數數值排序(非字串序).③門檻值 `0` 為有效值,以型別判斷而非 truthy;「超過」門檻才標 ✗(恰等於不標),與 k6 腳本之 `<=` 門檻一致.④數值欄位無值時以 `0` 列(`|| 0`),不得印出 `null`/`undefined`/`Infinity`/`NaN`;`cpuOf` 於秒數非正時回 `null`.⑤`buildCompare` 遇彙總內無 `metrics` 拋明確錯誤;門檻段只在兩方皆有發出、皆有門檻結果且 ✓/✗ 改變時判改善或退步;是否發出與各分組 p95 段用同一判定(`compare.mjs` 之 `isSent`:次數大於 0;k6 之彙總對未發出之分組仍列次數 0 與門檻結果),任一方未發出而另一方有門檻結果者兩段皆標「無法對照」,兩方皆未發出者不列.⑥`failStat` 之逐秒分佈取最近一次進度行之測試時間,屬約略值,報告已註明.⑦讀 JSON 經 wsemi `fsReadJson` 與 `readSummary`(`report.mjs` 單一擁有):讀不到或非合法 JSON 拋固定訊息(指名參數名 `fpIn`/`fpA`/`fpB`,不帶路徑與檔案內容,V20),系統錯誤碼保留於 `code`;內容非一般物件(含 `null`)同以固定訊息拒;`buildCompare` 之 `metrics` 非一般物件(含陣列)亦拒,既有 `彙總內無 metrics(…)` 只指名參數(`fpA`/`fpB`),不帶路徑.⑧結果夾之 `meta.json` 損毀或非物件時不拋,改為報告加一列註記(參數、情境、測試機、各行程欄從缺,分組 p95 之 ✗ 以預設門檻 2.00s 標示),各級照列;只有其 `scenario` 不合格式者(如被 `opt.meta` 之同名鍵覆寫;含任一階段之 `kind` 非非空文字,或 `name`、`nReqs` 給了而型別不符)亦加一列註記而整個情境從缺,其餘照常.`sys.json` 不合格式(`samples` 非陣列、元素非物件、必要欄位非數值)者同損毀.逐層之取值見 R21.⑨`buildReport` 之 `fpIn` 以 `chkPath` 檢(空字串、含 NUL 等即拒),`fs.statSync` 失敗包為 `無法讀取 fpIn 指定之結果: <錯誤碼>`(保留 `code`,不帶路徑).⑩(2026-12-15,ws1221)`loadLevel`、`failStat`、`buildReport` 之「檔案是否存在」判斷經 wsemi `fsExists`,`failStat` 之讀 `k6.log` 經 `fsReadText`:有項目而讀取失敗(如該位置為資料夾)拋 `readError('k6.log', 原因)`(`無法讀取 k6.log: <錯誤碼>`,不帶路徑,保留 `code`;原為 Node 原生訊息,流程同為拋錯);`loadLevel(lv).fpLog` 於該位置為資料夾時仍為其路徑(存在即列);BOM 不處理(`fsReadText` 等同 `readFileSync(fp, 'utf8')`,與改前解析結果相同).`buildReport` 之 `fpIn` 判斷維持 `fs.statSync`(須保留系統錯誤碼,wsemi 之判斷只回布林;R20 刻意不套).
 - 盤點:`grep -n "|| 0\|?? " src/report.mjs`;`node node_modules/mocha/bin/mocha.js --no-parallel test/unit-report.test.mjs test/unit-compare.test.mjs`.
 - 對應:`unit-report.test.mjs`(〈無請求或無結果〉〈級距不完整、損毀與排序〉)、`unit-compare.test.mjs`.
 
@@ -92,7 +92,7 @@
 
 ### R18 session 值之遮蔽:單一遮罩器,寫入與印出之前遮蔽(2026-12-04,第 896 項)
 
-- 內容:①遮蔽規則只由 wsemi `genDiagStreamMasker` 擁有:`scenario.mjs` 之 `genSessionMasker(secrets)`(秘密項 `{ value, label: '<鍵>' }`,`credPatterns: false`——只遮 session 值,不依憑證樣式另遮),`maskSecrets`/`maskDeep`/`maskFile`/`releaseAll` 與 `runK6` 皆經它;不得另寫字串替換.②**k6 之輸出寫入 `k6.log` 與印到主控台之前遮蔽**:`runK6` 對 stdout、stderr 各用一個遮罩器,以列為單位寫入(跨塊之值整段遮蔽,兩串流不插入彼此之列中),結束時 flush 尾列;`WScanStress` 之 `finally` 內 `maskFile` 為第二道.③遮蔽清單須涵蓋 k6 讀到之值:併入 `JSON.parse(清單檔)` 之 sessions(`toJSON`、取值函數);於 `try` 內取得(取值拋錯亦釋放).④`meta.json`(`maskDeep`,先遮蔽再序列化)與 `report.txt`/回傳之 `report`(`maskSecrets`)亦遮蔽;`maskDeep` 先取 JSON 表示再走訪(`Date` 為 ISO 字串、帶 `toJSON` 者依其結果;直接走訪會把 `Date` 寫成 `{}`);`summary.json`、`sys.json` 為原始結果,不遮蔽(已知範圍).遮蔽對象為字串與數值(含 `BigInt`)代入時之字串形式、長度 8 以上者;物件、陣列、布林不列入(2026-12-29 起含數值).⑤超過 20000 字元之文字完整保留(串流遮罩器分段,不用截斷之 `maskDiagText`).⑥錯誤訊息先遮蔽再取首列(多列之值不露首列).
+- 內容:①遮蔽規則只由 wsemi `genDiagStreamMasker` 擁有:`scenario.mjs` 之 `genSessionMasker(secrets)`(秘密項 `{ value, label: '<鍵>' }`,`credPatterns: false`——只遮 session 值,不依憑證樣式另遮),`maskSecrets`/`maskDeep`/`maskFile`/`releaseAll` 與 `runK6` 皆經它;不得另寫字串替換.②**k6 之輸出寫入 `k6.log` 與印到主控台之前遮蔽**:`runK6` 對 stdout、stderr 各用一個遮罩器,以列為單位寫入(跨塊之值整段遮蔽,兩串流不插入彼此之列中),結束時 flush 尾列;`WScanStress` 之 `finally` 內 `maskFile` 為第二道.③遮蔽清單須涵蓋 k6 讀到之值:併入 `JSON.parse(清單檔)` 之 sessions(`toJSON`、取值函數);於 `try` 內取得(取值拋錯亦釋放).④`meta.json`(`maskDeep`,先遮蔽再序列化)與 `report.txt`/回傳之 `report`(`maskSecrets`)亦遮蔽;`maskDeep` 對字串(含鍵名)、數值、`BigInt` 皆以文字形式過同一遮罩器,結果有變者寫入遮蔽後之文字,沒變者維持原值(晚於 1.0.84;不含 session 值之 `BigInt` 仍拋錯);先取 JSON 表示再走訪(`Date` 為 ISO 字串、帶 `toJSON` 者依其結果;直接走訪會把 `Date` 寫成 `{}`);`summary.json`、`sys.json` 為原始結果,不遮蔽(已知範圍).遮蔽對象為字串與數值(含 `BigInt`)代入時之字串形式、長度 8 以上者;物件、陣列、布林不列入(2026-12-29 起含數值).⑤超過 20000 字元之文字完整保留(串流遮罩器分段,不用截斷之 `maskDiagText`).⑥錯誤訊息先遮蔽再取首列(多列之值不露首列).
 - 盤點:`grep -nE "genSessionMasker|maskSecrets|maskDeep|maskFile" src/*.mjs`;`grep -nE "ws\.write|process\.(stdout|stderr)\.write" src/*.mjs`(應只在 `k6.mjs` 之 `emit`).
 - 站點全集與判準:
 
@@ -143,7 +143,7 @@
 | `k6.mjs` `locateK6Script` | `fsIsFile(p, { followLink: true })` | 找不到拋 | 已套(同名資料夾不再誤當腳本;連結跟進與改前一致:以替身使 `lstat` 回報為連結而 `stat` 仍為檔案驗之,不依賴建立符號連結之權限;另有真實符號連結案,無權限之機器印說明後略過) |
 | `report.mjs` `loadLevel`、`failStat`、`buildReport` 之 `meta.json` | `fsExists`;`failStat` 讀 `k6.log` 經 `fsReadText`+`readError` | `k6.log` 讀取失敗拋;`meta.json` 損毀加註記 | 已套 |
 | `WScanStress.mjs` `planPending` 讀既有之未釋放清單 | `fsReadJson`、`fsExists` | 讀不到或非陣列者改存新檔,不覆寫 | 已套(2026-12-29) |
-| `capture.mjs` `fpBase` | `fsReadJson` | 讀不到、損毀或內容不合格式者記日誌、不比對 | 已套(懸空連結由靜默略過改為記日誌) |
+| `capture.mjs` `fpBase` | `fsReadJson` | 讀不到、損毀或內容不合格式者(根須為一般物件,`reqs` 須為物件之陣列,缺少或 `null` 亦不合)記日誌、不比對 | 已套(懸空連結由靜默略過改為記日誌) |
 | `report.mjs` `buildReport` 之 `fs.statSync(fpIn)`、`fs.readdirSync` | 維持 | `statSync` 失敗包 `無法讀取 fpIn 指定之結果: <錯誤碼>`(須保留 errno) | 刻意不套(wsemi 之判斷只回布林,保不住錯誤碼) |
 | `WScanStress.mjs` 之 `fs.mkdirSync`(結果夾原子保留、各級夾)、`fs.rmdirSync`(移除空夾) | 維持 | 見 R04 ① | 刻意不套(非遞迴 `mkdir` 即原子保留之手段) |
 | `k6.mjs` `runK6` 之 `fs.createWriteStream(k6.log)` | 維持 | 串流 `error` reject(R05) | 刻意不套(串流逐列寫入,非整檔寫) |
@@ -153,7 +153,7 @@
 
 ### R21 外來之鍵與外來之內容:只取自有鍵,逐層檢形狀(2026-12-29,sx1833)
 
-- 內容:①以使用方或結果檔所給之文字為鍵查表者(`labels`、`procPorts`、計時與分組名、session 之鍵、回應之標頭與 JSON 路徑、日誌文字),只取自有鍵:Node 端經 `fmt.mjs` 之 `own`(或 `Object.hasOwn`),k6 腳本經其 `hasOwn`;累計次數者用 `Map`,不以一般物件累計.名為 `constructor`、`toString` 之分組、計時、行程照常寫入與顯示;`procPorts` 之 `__proto__` 於入口即拒(R03).②報告與對照讀自檔案之內容(`meta.json`、`sys.json`、`summary.json`)逐層檢形狀,不合者該項從缺或為 0,不拋錯:數值經 `g`(只回有限數字)、門檻經 `thsOf`、物件經 `objOf`、顯示名稱經 `labelOf`(只收文字與數字).③`report.mjs`、`capture.mjs` 具名匯出之輔助函數為公開可引用者,必須參數無效以 `invalid <參數>: must …` 拋 `Error`(V19),不得出現 Node 原生之 `TypeError` 或 `undefined` 之參數名.
+- 內容:①以使用方或結果檔所給之文字為鍵查表者(`labels`、`procPorts`、計時與分組名、session 之鍵、回應之標頭與 JSON 路徑、日誌文字),只取自有鍵:Node 端經 `fmt.mjs` 之 `own`(或 `Object.hasOwn`),k6 腳本經其 `hasOwn`;累計次數者用 `Map`,不以一般物件累計.名為 `constructor`、`toString` 之分組、計時、行程照常寫入與顯示;`procPorts` 之 `__proto__` 於入口即拒(R03).②報告與對照讀自檔案之內容(`meta.json`、`sys.json`、`summary.json`)逐層檢形狀,不合者該項從缺或為 0,不拋錯:數值經 `g`(只回有限數字)、門檻經 `thsOf`、物件經 `objOf`、顯示名稱經 `labelOf`(只收文字與數字;數字 0 為 `0`,空文字視為未給).③`report.mjs`、`compare.mjs`、`capture.mjs` 具名匯出之輔助函數為公開可引用者,必須參數無效以 `invalid <參數>: must …` 拋 `Error`(V19),不得出現 Node 原生之 `TypeError` 或 `undefined` 之參數名,亦不得靜默回傳無結果.沒有值與無效須分開:下表註明「可無值」者,`undefined`、`null`、空字串為沒有值而回傳無結果.④`buildReport` 之 `opt.fpLog` 為選項,無效者視為未給(不使 `failStat` 拋錯).
 - 盤點:`grep -nE "\[(k|t|n|name|key|cur|kind)\]" src/*.mjs src/k6Scenario.js`(逐一確認鍵之來源:固定常數、已檢核之自有鍵,或經 `own`/`hasOwn`);`grep -nE "labels\[|procBefore\[|procAfter\[" src/*.mjs`(須無);`grep -nE "^export (const|function)" src/report.mjs src/capture.mjs src/compare.mjs`(逐一確認必須參數之檢核).
 - 站點全集與判準:
 
@@ -166,7 +166,8 @@
 | `compare.mjs` 之 `labels`、各指標、門檻 | `labelOf`、`g`、`thsOf` | 已套 |
 | `k6Scenario.js` `fill`、`getPath`、標頭比對 | `hasOwn`、`Object.keys` | 已套 |
 | `k6Scenario.js` 之 `BODIES`、`BODIES_PER_VU` | 無原型之物件,鍵已由 `validateScenario` 以 `Object.hasOwn` 檢核 | 已套 |
-| `report.mjs` `readSummary`、`loadLevel`、`namesOf`、`timersOf`;`capture.mjs` `maskUrlDef`、`diffCapture` | 必須參數之檢核 | 已套 |
+| `report.mjs` `readSummary`、`loadLevel`、`namesOf`、`timersOf`、`buildReport`;`compare.mjs` `buildCompare`;`capture.mjs` `maskUrlDef`、`diffCapture` | 必須參數之檢核(不可無值;`maskUrlDef` 以 `href` 可解析為絕對網址判定,他執行環境之網址物件亦收) | 已套 |
+| `report.mjs` `failedChecks`(`data`)、`failStat`(`fpLog`)、`cpuOf`(`sys`、`k`);`compare.mjs` `ratio`(`a`、`b`,數字或數字字串) | 必須參數之檢核(可無值) | 已套(晚於 1.0.84) |
 | `k6.mjs` `gateTriggered` 之 `m[k]` | 鍵為三個固定之指標名 | 不涉及 |
 | `procStat.mjs` `snapProcs`、`listSnapErrors` | 鍵來自已檢核之 `procPorts`(無 `__proto__`),以自有鍵寫入後才讀 | 不涉及 |
 

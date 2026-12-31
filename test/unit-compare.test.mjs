@@ -4,7 +4,7 @@
 // 對應規則(src/compare.mjs 之說明, README 之〈報告與對照〉):
 //   改善倍數: 延遲類數值越小越好、吞吐類越大越好; 比值 1.05 以上為改善, 0.95 以下為退步, 其間為持平; 任一無值或為 0 不對照
 //   分組與計時取自兩次之彙總本身(聯集); 一方未發出之分組標示無法對照, 兩方皆未發出者不列;
-//   門檻: 只列前後狀態不同之分組(✗→✓ 為已改善, 反之為已退步); 安全閘列兩次之觸發狀態
+//   門檻: 只列前後狀態不同之分組(✗→✓ 為已改善, 反之為已退步; 任一方未發出者標示無法對照); 安全閘列兩次之觸發狀態
 //
 import { strict as assert } from 'assert'
 import fs from 'fs'
@@ -34,6 +34,18 @@ describe('compare: ratio', function () {
         assert.equal(ratio(null, 1), '-')
         assert.equal(ratio(1, undefined), '-')
         assert.equal(ratio(0, 1), '-')
+        for (let v of [undefined, null, '', 0, -0, '0']) assert.deepStrictEqual([ratio(v, 1), ratio(1, v), ratio(v, v), ratio(v, 1, false)], ['-', '-', '-', '-'], String(v))
+    })
+
+    it('給了而非有限數字即拒, 訊息指名參數而不帶值; 數字字串可', function () {
+        for (let v of [NaN, Infinity, -Infinity, 'ZZMARKER', ' ', '0x10', true, false, {}, [], [5], () => {}, 5n]) {
+            //規則: 必須參數無效以 invalid <參數>: must … 拋錯(V19)
+            assert.throws(() => ratio(v, 1), { name: 'Error', message: 'invalid a: must be a valid number' }, String(v))
+            assert.throws(() => ratio(1, v), { name: 'Error', message: 'invalid b: must be a valid number' }, String(v))
+            assert.throws(() => ratio(null, v), { name: 'Error', message: 'invalid b: must be a valid number' }, String(v)) //另一值沒有值者亦檢核
+        }
+        assert.equal(ratio('100', '50'), '2.00x 改善')
+        assert.equal(ratio('10', '20', false), '2.00x 改善')
     })
 
 })
@@ -108,8 +120,8 @@ describe('compare: buildCompare', function () {
         let th = lines.slice(lines.indexOf('=== 門檻 ===') + 1)
         assert.ok(th.some((s) => /list\s+改善前=✗\s+改善後=✓\s+<= 已改善/.test(s)), th.join('\n'))
         assert.ok(!th.some((s) => /profile/.test(s)))
-        //規則: 任一方無門檻結果(poll 於後次未發出)者無法對照, 不判為退步
-        assert.ok(!th.some((s) => /poll/.test(s)), th.join('\n'))
+        //規則: 任一方未發出者標示無法對照, 不判為改善或退步: poll 於後次無該指標; query 於前次為 0 次而仍有門檻結果
+        assert.deepStrictEqual(th.filter((s) => /poll|query/.test(s)).map((s) => s.trim().split(/\s{2,}/)), [['poll', '改善前=✓', '改善後=(未發出)', '(無法對照)'], ['query', '改善前=(未發出)', '改善後=✓', '(無法對照)']])
         //規則: 安全閘列兩次之觸發狀態
         assert.ok(th.some((s) => /安全閘 http_req_failed rate<0\.05\s+改善前=未觸發\s+改善後=未觸發/.test(s)))
     })
@@ -176,10 +188,60 @@ describe('compare: buildCompare', function () {
         }
     })
 
+    it('未發出(次數 0)之分組仍有門檻結果者: 兩方向皆標示無法對照, 不判為改善或退步', function () {
+        let kq = 'http_req_duration{name:query}'
+        let j = JSON.parse(fs.readFileSync(fpA, 'utf8'))
+        assert.deepStrictEqual([j.metrics[kq].values.count, j.metrics[kq].thresholds['p(95)<2000'].ok], [0, true]) //夾具前提: 次數 0 而有門檻結果
+        let fpS = path.join(fd, 'summary_sent.json')
+        let sp = (n) => ' '.repeat(n)
+        for (let [ok, mark] of [[false, '✗'], [true, '✓']]) {
+            j.metrics[kq] = { values: { 'count': 20, 'p(95)': ok ? 5 : 2500 }, thresholds: { 'p(95)<2000': { ok } } }
+            fs.writeFileSync(fpS, JSON.stringify(j), 'utf8')
+            for (let [a, b, want] of [
+                [fpA, fpS, `  query${sp(15)} 前=(未發出)  後=${mark}  (無法對照)`],
+                [fpS, fpA, `  query${sp(15)} 前=${mark}  後=(未發出)  (無法對照)`],
+            ]) {
+                let t = buildCompare(a, b)
+                let ls = t.split('\n')
+                let i = ls.indexOf('=== 門檻 ===')
+                //規則: 門檻段與各分組 p95 段以同一判定認定未發出, 皆標示無法對照
+                assert.deepStrictEqual(ls.slice(i).filter((s) => s.includes('query')), [want], t)
+                assert.equal(ls.slice(0, i).filter((s) => s.startsWith('query') && s.endsWith('(無法對照)')).length, 1, t)
+                assert.ok(!t.includes('已改善') && !t.includes('已退步'), t)
+            }
+        }
+    })
+
+    it('只發出 1 次之分組: 視為有發出, 照常對照', function () {
+        let j = JSON.parse(fs.readFileSync(fpB, 'utf8'))
+        let v = j.metrics['http_req_duration{name:query}'].values
+        assert.ok(v.count > 0) //夾具前提: 後次有發出
+        v.count = 1
+        let fpOne = path.join(fd, 'summary_one.json')
+        fs.writeFileSync(fpOne, JSON.stringify(j), 'utf8')
+        //規則: 次數大於 0 即為有發出
+        let ls = buildCompare(fpOne, fpB).split('\n').filter((s) => /^\s*query\s/.test(s))
+        assert.equal(ls.length, 1, ls.join('\n'))
+        assert.deepStrictEqual(ls[0].trim().split(/\s{2,}/), ['query', '5ms', '5ms', '持平'])
+    })
+
+    it('有發出而無門檻結果之分組: 門檻段不列', function () {
+        let j = JSON.parse(fs.readFileSync(fpA, 'utf8'))
+        delete j.metrics['http_req_duration{name:list}'].thresholds
+        delete j.metrics['http_req_duration{name:poll}'].thresholds
+        let fpN = path.join(fd, 'summary_noth.json')
+        fs.writeFileSync(fpN, JSON.stringify(j), 'utf8')
+        //list 兩方皆有發出而一方無門檻結果; poll 一方未發出, 另一方無門檻結果
+        for (let [a, b] of [[fpN, fpB], [fpB, fpN]]) {
+            let ls = buildCompare(a, b).split('\n')
+            assert.ok(!ls.slice(ls.indexOf('=== 門檻 ===')).some((s) => /list|poll/.test(s)), ls.join('\n'))
+        }
+    })
+
     it('兩方皆未發出之分組不列', function () {
         let t = buildCompare(fpA, fpA)
         //規則: 兩方皆未發出者不列(query 於前次為 0 次)
-        assert.ok(!/^query\s/m.test(t))
+        assert.ok(!/^\s*query\s/m.test(t)) //各分組 p95 與門檻兩段皆不列
         //規則: 預設標籤為前、後
         assert.ok(t.startsWith('前: '))
     })

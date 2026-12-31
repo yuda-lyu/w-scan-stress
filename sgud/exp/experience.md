@@ -98,3 +98,10 @@
 - Edit 工具會裁掉 `new_string` 結尾的空白:若 `old_string` 以空白結尾(如 `const ms = `),替換後會缺空格而被 eslint `space-infix-ops` 抓到.改寫時把結尾空白一併涵蓋進後續的字元,並以 eslint 回驗.
 - 參考套件自身 eslint 並非 0 error(w-scan-vulnerability 6、w-scan-dep 30),本套件以 `src test g.mjs --ext .mjs` 為 0 error 為準;`toolg/gDistRollup.mjs` 之未使用 `getFiles` 沿用範本,不在範圍.
 - `dist`(UMD)內 `import.meta.url` 經 rollup 轉為以 `__filename` 為基準,故 `locateK6Script` 在 dist 內找到的是 `../src/k6Scenario.js`;改變發布內容(例如排除 `src/`)前須先處理此依賴.
+
+## 公開函數之參數與未發出之分組(2026-12-31,fe1940)
+
+- **k6 之彙總對未發出之分組仍列門檻結果**:腳本宣告之門檻一律出現於 `summary.json`,次數為 0 而 `ok: true`.以「有無門檻結果」判斷是否發出會把未發出當成通過;須看次數.測試若以刪除整個指標模擬未發出,測不到此形.
+- **「無效」與「沒有值」要分開檢核**:只寫 `if (!v) return null` 時,`0`、`false` 也被當成沒有值;先判 `undefined`、`null`、空字串,其餘再檢型別.
+- **嚴格化公開函數前先查套件內部之呼叫**:`failStat` 改為拒絕無效路徑後,`buildReport` 之 `opt.fpLog` 給無效值會由「視為未給」變成拋錯;選項須在交出前先判定.
+- **以 JSON 表示走訪時,數值與 `BigInt` 之遮蔽時點不同**:`BigInt` 於 `JSON.stringify` 即拋錯,須在其轉換函數內處理;數值則於走訪時處理.

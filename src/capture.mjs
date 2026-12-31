@@ -108,9 +108,9 @@ const queryNameOf = (seg) => [...new URLSearchParams(seg.split('=')[0]).keys()].
  *
  * 只改寫命中之參數值(同名多個者全部)，路徑、參數名與其餘查詢字串逐字保留(不重新編碼)；無值之參數(如?token)無值可遮，原樣保留；不含片段(#之後)
  *
- * @param {URL} u 輸入網址物件
+ * @param {URL} u 輸入網址物件，以其href可解析為絕對網址判定(其他執行環境所建之網址物件亦收)
  * @returns {String} 回傳路徑與查詢字串
- * @throws {Error} u非網址物件時拋錯(invalid u: must be a URL object)
+ * @throws {Error} u非物件或其href無法解析為絕對網址時拋錯(invalid u: must be a URL object)
  */
 export function maskUrlDef(u) {
     const href = u !== null && typeof u === 'object' ? u.href : ''
@@ -367,12 +367,12 @@ async function capture(fpOut, opt = {}) {
     if (fpBase && fsExists(fpBase)) {
         const r = fsReadJson(fpBase)
         const base = r.success
-        const why = r.error || (base ? '' : '內容為空') || (isPlainObj(base) && ckReqs(base.reqs ?? [], 'reqs') === '' ? '' : '內容不符擷取結果之格式')
+        const why = r.error || (base ? '' : '內容為空') || (isPlainObj(base) && ckReqs(base.reqs, 'reqs') === '' ? '' : '內容不符擷取結果之格式')
         if (why) {
             console.log(`無法讀取 opt.fpBase 指定之上次擷取結果, 不比對: ${getErrorMessage(why).split('\n')[0]}`)
         }
         else {
-            reqsBase = base.reqs ?? []
+            reqsBase = base.reqs
         }
     }
 

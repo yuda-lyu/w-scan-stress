@@ -188,6 +188,11 @@ describe('report: buildReport', function () {
         assert.ok(t.includes('計時 enter_page: 20 次'))
     })
 
+    it('opt.labels 之值為數字 0: 顯示為 0', function () {
+        assert.ok(buildReport(fdRun, { labels: { enter_page: 0 } }).includes('=== 計時 enter_page(0) ==='))
+        assert.ok(buildReport(fdRun, { labels: { enter_page: '' } }).includes('=== 計時 enter_page ==='))
+    })
+
     it('opt.labels 覆寫 meta.json 之顯示名稱', function () {
         let t = buildReport(fdRun, { labels: { enter_page: '進站' } })
         //規則: opt.labels預設取meta.json之labels, 給予則覆寫
@@ -627,6 +632,34 @@ describe('report: 公開之輔助函數之必須參數', function () {
         assert.deepStrictEqual([namesOf({}), timersOf({})], [[], []])
     })
 
+    it('failedChecks、failStat、cpuOf: 給了而無效即拒; undefined、null、空字串為沒有值', function () {
+        for (let v of [undefined, null, '']) {
+            //規則: 沒有值者回傳無結果, 不拋錯
+            assert.deepStrictEqual([failedChecks(v), failStat(v), cpuOf(v, 'api'), cpuOf(v, v)], [[], null, null, null], String(v))
+            assert.equal(cpuOf({ sec: 1, procBefore: {}, procAfter: {} }, v), null, String(v))
+        }
+        for (let v of [5, 0, true, false, 'ZZMARKER', [], new Map(), () => {}]) {
+            //規則: 必須參數無效以 invalid <參數>: must … 拋錯(V19), 不帶值
+            assert.equal(msgOf(() => failedChecks(v)), 'invalid data: must be an object', String(v))
+            assert.equal(msgOf(() => cpuOf(v, 'api')), 'invalid sys: must be an object', String(v))
+            if (typeof v !== 'string') {
+                assert.equal(msgOf(() => failStat(v)), 'invalid fpLog: must be a non-empty string', String(v))
+                assert.equal(msgOf(() => cpuOf({}, v)), 'invalid k: must be a string', String(v))
+                assert.equal(msgOf(() => cpuOf(null, v)), 'invalid k: must be a string', String(v))
+            }
+        }
+        assert.equal(msgOf(() => failStat('a\0ZZMARKER')), 'invalid fpLog: must not contain a NUL character')
+        //規則: 有效者照常
+        assert.deepStrictEqual([failedChecks({}), failStat(path.join(fdLevel, 'none.log')), cpuOf({}, 'api')], [[], null, null])
+    })
+
+    it('單一 summary.json: opt.fpLog 無效者視為未給, 不拋錯', function () {
+        let fpIn = path.join(fdLevel, 'summary.json')
+        let want = buildReport(fpIn)
+        for (let v of [undefined, null, '', 5, {}, true, 'a\0b']) assert.equal(buildReport(fpIn, { fpLog: v }), want, String(v))
+        assert.notEqual(buildReport(fpIn, { fpLog: path.join(fdLevel, 'k6.log') }), want) //對照: 有效者採用
+    })
+
     it('timersOf: 只認自有之 <計時>_ok 且計時本身有次數', function () {
         assert.deepStrictEqual(timersOf({ a: { values: { count: 1 } }, a_ok: {}, b: { values: { count: 1 } }, c: { values: {} }, c_ok: {}, d: null, d_ok: {} }), ['a'])
     })
@@ -657,7 +690,7 @@ describe('report: 結果檔各層之形狀不合與鍵名為內建屬性名', fu
     it('meta.json 之 scenario 形狀不合: 加註一列, 其餘(參數、測試機、行程、門檻)照常', function () {
         let good = buildReport(fd).split('\n')
         assert.ok(!good.includes(note))
-        for (let scenario of ['x', 5, [], {}, { phases: 'x', names: [] }, { phases: [null], names: [] }, { phases: [] }, { phases: [], names: 'list' }, { phases: [], names: [5] }]) {
+        for (let scenario of ['x', 5, [], {}, { phases: 'x', names: [] }, { phases: [null], names: [] }, { phases: [] }, { phases: [], names: 'list' }, { phases: [], names: [5] }, ...[{}, { kind: '' }, { kind: 5 }, { kind: null }, { kind: { a: 1 } }, { kind: ['stay'] }, { kind: 'stay', name: 5 }, { kind: 'stay', name: {} }, { kind: 'stay', name: false }, { kind: 'stay', nReqs: '2' }, { kind: 'stay', nReqs: '' }, { kind: 'stay', nReqs: true }, { kind: 'stay', nReqs: {} }].map((ph) => ({ phases: [{ kind: 'sleep' }, ph], names: [] }))]) {
             put(fpMeta, { ...base, scenario })
             let t = buildReport(fd).split('\n')
             //規則: 視同損毀, 於資料夾列之後加註
@@ -666,6 +699,10 @@ describe('report: 結果檔各層之形狀不合與鍵名為內建屬性名', fu
             //規則: 只少情境一列, 各分組之列順序或有不同而內容不變
             assert.deepStrictEqual(t.filter((s) => s !== note).sort(), good.filter((s) => !s.startsWith('情境: ')).sort(), JSON.stringify(scenario))
         }
+        //規則: 階段之 name、nReqs 可省略(含 null)
+        put(fpMeta, { ...base, scenario: { phases: [{ kind: 'sleep' }, { kind: 'stay', name: null, nReqs: null }, { kind: 'requests', name: 'a', nReqs: 0 }], names: [] } })
+        assert.ok(!buildReport(fd).includes(note))
+        assert.ok(buildReport(fd).split('\n').includes('情境: sleep → stay → requests(a)'))
         //規則: 未記錄 scenario(舊結果)者不加註
         for (let scenario of [undefined, null]) {
             put(fpMeta, { ...base, scenario })

@@ -199,7 +199,7 @@ test()
 | `k6Path` | 指定之 k6 執行檔（`.cmd`、`.bat` 不收），給予則不經 `ensureBins` 取得（不下載、不校驗）；非字串即拒絕 |
 | `offline` | 不連網，只用快取與 `W_BIN_MIRROR` 鏡像內已備之 k6，預設 `false`（`true` 等同環境變數 `W_BIN_OFFLINE=1`）；非布林值即拒絕 |
 | `procPorts` | 記錄資源之行程鍵名對埠號，例如 `{ api: 8000 }`；依埠找監聽之行程（同一埠有多個行程監聽時取 PID 最小者），於每級施壓前、後各取樣一次（本機 OS 上 netstat 漏列新起之監聽，改以 `Get-NetTCPConnection` 確認，每埠每次約 1 秒）。無人監聽該埠者，`sys.json` 為 `null`、報告資源欄為 `-`；查詢本身失敗者，`sys.json` 為 `{ "error": "<原因>" }`（如 `監聽查詢失敗(netstat none, powershell timeout)`，只含固定詞彙與離開碼），並印於日誌、列於報告該級明細（壓測照常完成）。鍵名不得為 `__proto__`（即拒絕） |
-| `labels` | 請求分組、計時與行程之顯示名稱（文字或數字；其他型別之值視為未給） |
+| `labels` | 請求分組、計時與行程之顯示名稱（文字或數字，數字 `0` 顯示為 `0`；空文字與其他型別之值視為未給） |
 | `meta` | 附加於 meta.json 之使用方資訊物件，或於取得 session 與情境後產生之函數（傳入 `{ sessions, scenario }`；回傳值之判定同直接給值：非一般物件者不附加）；不得含 session 之值。以其 JSON 表示寫入（`Date` 為 ISO 字串，帶 `toJSON` 者依其結果）；直接給物件而無法轉為 JSON（循環參照、`BigInt`）者，於取得 k6 與 session 之前拒絕 |
 | `quiet` | 不將 k6 之輸出顯示於主控台（一律寫入 k6.log），預設 `false`；顯示時 session 之值遮蔽為 `<鍵>` |
 | `debug`、`funLog` | `debug: true` 時，可省略之鍵（`gap` 超過上限、`quiet`、`labels`、`meta`）非預期而改用預設即輸出警告（交 `funLog(msg, { fn, reason, key })`，未給則 `console.warn`），預設 `false` |
@@ -214,7 +214,7 @@ test()
 - 參數與固定之情境於下載 k6、取 session 之前即檢查，格式有誤直接拋錯並指出欄位（含 `ramp`／`dur` 之時間格式、`procPorts` 之埠號、情境中 `check` 等欄位之型別），不會等到施壓開始才失敗。
 
 #### session 與遮蔽
-各 session 為一個物件，其值以 `{{鍵}}` 代入請求之網址、標頭與文字本體；第 i 位虛擬使用者取第 `(i - 1) % 長度` 個。可代入之值為字串與數值（含 `BigInt`，以十進位數字代入）；鍵名可為大括號以外之任意字元（前後空白不修剪），只認 session 之自有鍵。情境所引用而 session 沒有之鍵維持原字面送出，並於日誌提示一次（只列鍵名之個數）。含 session 之清單檔於結束時刪除；字串形式長度 8 以上之 session 值（字串與數值；含寫入清單檔、即 k6 實際讀到之值，及其 JSON 一、兩層跳脫形，如 k6 失敗請求日誌中之網址）遮蔽為 `<鍵>`：k6 之 stdout／stderr 各經 wsemi 之 `genDiagStreamMasker` 逐列遮蔽後寫入 k6.log 與主控台（跨塊之值整段遮蔽，兩串流不互相插入列中），meta.json 與 report.txt 亦遮蔽（鍵名超過 62 字元或含控制字元者以 `***` 取代）。只遮 session 之值，不依樣式另遮其他文字。summary.json 與 sys.json 為 k6 與取樣之原始結果，不另遮蔽。
+各 session 為一個物件，其值以 `{{鍵}}` 代入請求之網址、標頭與文字本體；第 i 位虛擬使用者取第 `(i - 1) % 長度` 個。可代入之值為字串與數值（含 `BigInt`，以十進位數字代入）；鍵名可為大括號以外之任意字元（前後空白不修剪），只認 session 之自有鍵。情境所引用而 session 沒有之鍵維持原字面送出，並於日誌提示一次（只列鍵名之個數）。含 session 之清單檔於結束時刪除；字串形式長度 8 以上之 session 值（字串與數值；含寫入清單檔、即 k6 實際讀到之值，及其 JSON 一、兩層跳脫形，如 k6 失敗請求日誌中之網址）遮蔽為 `<鍵>`：k6 之 stdout／stderr 各經 wsemi 之 `genDiagStreamMasker` 逐列遮蔽後寫入 k6.log 與主控台（跨塊之值整段遮蔽，兩串流不互相插入列中），meta.json 與 report.txt 亦遮蔽（鍵名超過 62 字元或含控制字元者以 `***` 取代）；meta.json 內以數字寫入之值以其文字形式比對，含 session 之值者改為遮蔽後之文字。只遮 session 之值，不依樣式另遮其他文字。summary.json 與 sys.json 為 k6 與取樣之原始結果，不另遮蔽。
 
 取得 session 後任何失敗（情境格式有誤、k6 執行失敗等）皆會呼叫 `releaseSessions`，其拋錯不會遮蓋原本的錯誤；`getSessions` 回傳之陣列混有非物件者時，其中之 session 物件先釋放再拒絕。執行中以 Ctrl+C 等方式強制終止行程時則無法釋放，且結果資料夾內的 `.manifest.json`（含 session 之值；恰於寫入途中被終止者為 `.manifest.json.<編號>.tmp`）會留存，須自行處理。
 
@@ -233,7 +233,7 @@ k6 為單一執行檔，不需安裝；k6 腳本（`src/k6Scenario.js`）不引�
 - 環境變數：
   - `W_BIN_CACHE=<資料夾>`：快取改放 `<資料夾>/w-scan-stress/`（套件所在之 `node_modules` 唯讀時使用，多套件可共用同一資料夾）。
   - `W_BIN_MIRROR=<資料夾或 http(s) 網址>`：內網鏡像，先找鏡像再連 GitHub；結構為 `<鏡像>/w-scan-stress/<sha256>/<檔名>`（最終檔 `k6.exe` 或 zip）。鏡像之檔同樣以清單校驗，不符即不用。
-  - `W_BIN_OFFLINE=1`：不連網，只用快取與鏡像；缺檔時拋出 `E_OFFLINE_MISSING`，錯誤訊息只列缺哪些檔之檔名與準備方法（不帶 sha256 與路徑），缺檔之 sha256、大小與應放之位置（`cachePath` 為快取內之路徑、設了鏡像時 `mirrorPath` 為鏡像內之路徑）、來源網址在錯誤物件之 `err.missing[]`，讀取方式見下。`WScanStress` 之 `offline: true` 與之等效。
+  - `W_BIN_OFFLINE=1`：不連 GitHub，只用快取與鏡像（鏡像為網址時仍會連到該鏡像）；缺檔時拋出 `E_OFFLINE_MISSING`，錯誤訊息只列缺哪些檔之檔名與準備方法（不帶 sha256 與路徑），缺檔之 sha256、大小與應放之位置（`cachePath` 為快取內之路徑、設了鏡像時 `mirrorPath` 為鏡像內之路徑）、來源網址在錯誤物件之 `err.missing[]`，讀取方式見下。`WScanStress` 之 `offline: true` 與之等效。
 - 離線缺檔時之放置位置：自 `err.missing[]` 讀取（每項有 `name`、`sha256`、`size`、`cachePath`、`mirrorPath`、`url`；自 zip 解出者另有 `member` 與 `archive`），把該檔放到 `cachePath` 或 `mirrorPath` 即可：
 
 ```alias
@@ -254,6 +254,13 @@ catch (err) {
 - 更新 k6（維護者）：`node toolg/genBinManifest.mjs`（查 k6 官方最新版 → 下載 Windows zip 與廠商公告之 checksums 檔 → 核對 sha256、大小 → 自算解出之 `k6.exe` 之校驗值 → 寫入 `bin/manifest.json`）；`--tag v2.3.0` 指定版本，`--dry` 乾跑（不寫檔，只印結果與相對現行清單之差異）。產生後跑測試，再推 GitHub 主幹即生效；包內基準清單於下次發布時更新。
 
 #### Breaking changes
+- **Report, comparison and capture** (versions later than 1.0.84):
+  - `meta.json`: a session value written as a number (for example `meta: { id: 9988776655 }`) is masked as text (`"<id>"`). Before: only text was masked. What to do: do not read such a value back from `meta.json`; numbers that do not contain a session value are not changed.
+  - `buildCompare`: a group that was not sent in one of the two runs is listed in the threshold section as `(未發出)` and `(無法對照)`, the same as in the p95 section. Before: a group with a count of 0 was reported as improved or worse, and a group missing from one of the runs was not listed there. What to do: nothing, unless the text is parsed.
+  - `capture`: a `fpBase` file whose `reqs` is missing or `null` is reported in the log and the comparison is skipped (`diff` is `null`). Before: it was compared as an empty result. What to do: give the file written by `capture`.
+  - `failedChecks`, `failStat`, `cpuOf` and `ratio` throw `invalid <name>: must …` for an invalid argument; `undefined`, `null` and `''` still mean that there is no value. Before: an empty result, `null` or a wrong text was returned. What to do: pass the documented type.
+  - `buildReport`: when a phase in the `scenario` of `meta.json` has no `kind`, or has a `name` or `nReqs` of the wrong type, the scenario is left out and a note is added. Before: `undefined` or `[object Object]` was printed.
+  - `labels`: the number `0` is shown as `0`. Before: it was ignored.
 - **Load and safety gate** (versions later than 1.0.83; results are not directly comparable with results of earlier versions when one of these applies):
   - `stay`: a request is sent t seconds after the start of the phase; the time spent waiting for responses is no longer added to the wait. When a second has already passed because a response was slow, the requests of that second are skipped. Before: each second waited one more second after the previous responses, so slow responses made the stay longer and the number of requests per minute lower. What to do: nothing in the scenario; run the baseline again before comparing.
   - A status code listed in `check.status` is no longer counted as a failed connection, even when it is 4xx or 5xx. Before: an expected 403 counted as a failure and could trigger the safety gate. What to do: remove any `gate.failRate` that was raised to work around this.
@@ -371,7 +378,7 @@ let r = await capture('./test/capture.json', {
 
 - `opt` 各鍵一律嚴格讀取：未給（`undefined`、`null`）取預設，給了而無效或讀取拋錯即以 `invalid opt.<鍵>: must …` 拒絕（如 `invalid opt.steps[0].run: must be a function`；不帶傳入之值），先於啟動瀏覽器與寫檔。`origins` 之元素須為來源之標準寫法（`https://example.com:8080`，不帶路徑與尾斜線）；給了 `launchBrowser` 則不讀 `headless`、`browserChannel`、`executablePath`。
 - 網頁以 `XMLHttpRequest` 送出之二進位本體，以整次擷取內唯一之編號與請求對應（多個文件、框架各自之請求不互相混用），取用後即釋放；瀏覽器介面不提供重新導向（307、308）後之請求編號，該請求之本體可能為空。
-- 未給 `maskUrl` 時，網址之查詢參數名含 `token`、`key`、`secret`、`password`、`auth` 者，其值改為 `<masked>`（同名多個全部遮蔽），路徑與其餘查詢字串逐字保留。
+- 未給 `maskUrl` 時，網址之查詢參數名含 `token`、`key`、`secret`、`password`、`auth` 者，其值改為 `<masked>`（同名多個全部遮蔽），路徑與其餘查詢字串逐字保留。直接呼叫 `maskUrlDef(u)` 時，`u` 以其 `href` 可解析為絕對網址判定（其他執行環境所建之網址物件亦收），其餘以 `invalid u: must be a URL object` 拋錯。
 - 瀏覽器之錯誤以 `<動作>失敗(<錯誤碼>)` 拒絕（如 `啟動瀏覽器失敗(E_LAUNCH)`；無錯誤碼者為 `未知原因`），不帶原文（可能含本機路徑）；錯誤碼在 `err.code`，原始錯誤在 `err.cause`（可能含本機路徑，記錄時自行斟酌）。使用方注入之函數自拋之錯誤原樣拋出。
 
 #### 報告與對照
@@ -384,7 +391,8 @@ console.log(buildCompare('<前>/vus050/summary.json', '<後>/vus050/summary.json
 ```
 
 - 結果資料夾內之檔案損毀或內容不合格式時，只有該部分從缺，其餘照常：`meta.json`（或僅其 `scenario`）於報告加一列註記，`sys.json` 視為無資源記錄，`summary.json` 則列出該級並指向其 `k6.log`。
-- 兩個模組所匯出之函數，必須參數無效時以 `invalid <參數>: must …` 拋錯。
+- 兩次結果中只有一次發出之分組，於對照之〈各分組 p95〉與〈門檻〉兩段皆標示 `(無法對照)`，不判為改善或退步；兩次皆未發出者不列。
+- 兩個模組所匯出之函數，必須參數無效時以 `invalid <參數>: must …` 拋錯。`failedChecks`、`failStat`、`cpuOf` 與 `ratio` 之 `undefined`、`null`、空字串為沒有值，依序回傳 `[]`、`null`、`null`、`-`。
 
 #### Notes
 - 施壓期間勿進行其他測試或重啟受測之服務，否則結果失真。

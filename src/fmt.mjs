@@ -11,10 +11,10 @@ export const isNum = (v) => typeof v === 'number' && Number.isFinite(v)
 //objOf, 一般物件原樣回傳, 其餘(結果檔內容不符格式)回空物件
 export const objOf = (v) => isPlainObj(v) ? v : {}
 
-//labelOf, 取 labels(meta.json 或使用方所給)中某鍵之顯示名稱, 未給或非文字、數字者為 ''
+//labelOf, 取 labels(meta.json 或使用方所給)中某鍵之顯示名稱(數字 0 為 '0'), 未給或非文字、數字者為 ''
 export const labelOf = (labels, k) => {
     const v = own(labels, k)
-    return (typeof v === 'string' || isNum(v)) && v ? String(v) : ''
+    return typeof v === 'string' || isNum(v) ? String(v) : ''
 }
 
 //valsOf, 取彙總 metrics 中某指標之統計值物件(無該指標或格式不符為空物件)

@@ -6,6 +6,7 @@ import getOptReader from 'wsemi/src/getOptReader.mjs'
 import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 import fsReadText from 'wsemi/src/fsReadText.mjs'
 import fsExists from 'wsemi/src/fsExists.mjs'
+import isestr from 'wsemi/src/isestr.mjs'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import chkPath from 'wsemi/src/chkPath.mjs'
 import { GATE_METRICS } from './config.mjs'
@@ -21,6 +22,9 @@ const mustObj = (v, name) => {
     if (!isPlainObj(v)) throw new Error(`invalid ${name}: must be an object`)
 }
 
+//isNone, 沒有值
+const isNone = (v) => v === undefined || v === null || v === ''
+
 //arrOf, 陣列原樣回傳, 其餘(結果檔內容不符格式)回空陣列
 const arrOf = (v) => Array.isArray(v) ? v : []
 
@@ -30,8 +34,11 @@ const isProcSnap = (v) => isPlainObj(v) && Object.values(v).every((x) => x === n
 //isSys, 是否為合於格式之資源記錄(sys.json)
 const isSys = (v) => isPlainObj(v) && isNum(v.sec) && Array.isArray(v.samples) && v.samples.every((s) => isPlainObj(s) && isNum(s.cpu)) && isProcSnap(v.procBefore) && isProcSnap(v.procAfter)
 
+//isPhaseMeta, 是否為合於格式之階段摘要: kind 為非空文字, name、nReqs 可省略
+const isPhaseMeta = (v) => isPlainObj(v) && isestr(v.kind) && (isNone(v.name) || typeof v.name === 'string') && (v.nReqs === undefined || v.nReqs === null || isNum(v.nReqs))
+
 //isScenarioMeta, 是否為合於格式之情境摘要(meta.json 之 scenario)
-const isScenarioMeta = (v) => isPlainObj(v) && Array.isArray(v.phases) && v.phases.every(isPlainObj) && Array.isArray(v.names) && v.names.every((n) => typeof n === 'string')
+const isScenarioMeta = (v) => isPlainObj(v) && Array.isArray(v.phases) && v.phases.every(isPhaseMeta) && Array.isArray(v.names) && v.names.every((n) => typeof n === 'string')
 
 
 /**
@@ -102,10 +109,13 @@ export function timersOf(m) {
 /**
  * 彙總中失敗之檢核(遞迴走訪root_group之各group)
  *
- * @param {Object} data 輸入彙總物件
- * @returns {Array} 回傳[{group,name,passes,fails}]，只列fails大於0者
+ * @param {Object} data 輸入彙總物件，undefined、null、空字串為沒有彙總
+ * @returns {Array} 回傳[{group,name,passes,fails}]，只列fails大於0者，沒有彙總則回傳空陣列
+ * @throws {Error} data給了而非一般物件時拋錯(invalid data: must be an object)
  */
 export function failedChecks(data) {
+    if (isNone(data)) return []
+    mustObj(data, 'data')
     const out = []
     const walk = (grp, prefix) => {
         if (!isPlainObj(grp)) return
@@ -115,7 +125,7 @@ export function failedChecks(data) {
         }
         for (const sub of arrOf(grp.groups)) walk(sub, gname)
     }
-    walk(data && data.root_group, '')
+    walk(data.root_group, '')
     return out
 }
 
@@ -123,11 +133,14 @@ export function failedChecks(data) {
 /**
  * 由k6.log統計失敗請求之筆數、型態與逐秒分佈
  *
- * @param {String} fpLog 輸入k6.log路徑字串
+ * @param {String} fpLog 輸入k6.log路徑字串，undefined、null、空字串為沒有檔案；給了而非字串或含NUL者拋錯(invalid fpLog: …)
  * @returns {Object|null} 回傳{n,first,kp,kinds}，無檔案則回傳null；有項目而讀取失敗(如為資料夾、無權限)者拋「無法讀取 k6.log: <錯誤碼>」(不帶路徑，保留code)
  */
 export function failStat(fpLog) {
-    if (!fpLog || !fsExists(fpLog)) return null
+    if (isNone(fpLog)) return null
+    const msg = chkPath(fpLog, 'fpLog')
+    if (msg) throw new Error(msg)
+    if (!fsExists(fpLog)) return null
     const rLog = fsReadText(fpLog)
     if (rLog.error) throw readError('k6.log', rLog.error)
     const lines = rLog.success.replace(/\r/g, '\n').split('\n')
@@ -161,12 +174,15 @@ export function failStat(fpLog) {
 /**
  * 行程於該級期間之平均處理器使用率(以單一核心為100%)
  *
- * @param {Object} sys 輸入該級之資源記錄
- * @param {String} k 輸入行程鍵名
+ * @param {Object} sys 輸入該級之資源記錄，undefined、null、空字串為沒有記錄
+ * @param {String} k 輸入行程鍵名，undefined、null、空字串為沒有鍵名
  * @returns {Number|null} 回傳使用率(%)，取不到則回傳null
+ * @throws {Error} sys給了而非一般物件，或k給了而非字串時拋錯(invalid sys: must be an object、invalid k: must be a string)
  */
 export function cpuOf(sys, k) {
-    if (!sys) return null
+    if (!isNone(sys)) mustObj(sys, 'sys')
+    if (!isNone(k) && typeof k !== 'string') throw new Error('invalid k: must be a string')
+    if (isNone(sys)) return null
     const a = own(sys.procBefore, k)
     const b = own(sys.procAfter, k)
     if (!a || !b || a.error || b.error || a.pid !== b.pid) return null
@@ -304,7 +320,8 @@ export function buildReport(fpIn, opt = {}) {
         const data = readSummary(fpIn, 'fpIn')
         p('檔案: ' + fpIn)
         p()
-        detail({ data, m: objOf(data.metrics), sys: null, fpLog: rd.read('fpLog') || '' }, '結果')
+        const fpLogIn = rd.read('fpLog')
+        detail({ data, m: objOf(data.metrics), sys: null, fpLog: chkPath(fpLogIn, 'fpLog') === '' ? fpLogIn : '' }, '結果') //opt.fpLog 無效者視為未給
         return out.join('\n')
     }
 

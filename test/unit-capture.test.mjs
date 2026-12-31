@@ -72,6 +72,8 @@ describe('capture: maskUrlDef、diffCapture', function () {
             //規則: 訊息為 invalid <參數>: must …(V19), 不帶值
             assert.throws(() => maskUrlDef(v), { name: 'Error', message: 'invalid u: must be a URL object' }, String(v))
         }
+        //規則: 以 href 可解析為絕對網址判定(他執行環境所建之網址物件非本環境 URL 之實例, 亦收)
+        assert.equal(maskUrlDef({ href: 'http://a/b?token=x&n=1' }), '/b?token=<masked>&n=1')
         let ok = [{ stage: 'S1', path: '/a' }]
         for (let v of [undefined, null, 5, 'ZZMARKER', {}]) {
             assert.throws(() => diffCapture(v, ok), { name: 'Error', message: 'invalid reqsBase: must be an array' }, String(v))
@@ -959,12 +961,20 @@ describe('capture: 事件處理(假瀏覽器, 不需 playwright 之瀏覽器)', 
         //規則: 讀取無錯誤訊息者以固定文字「內容為空」
         assert.deepStrictEqual(await logsOf(fpNull), [`${head}內容為空`])
         //規則: 內容不是擷取結果(根不是物件、reqs 不是物件之陣列)者以固定文字提示, 不比對, 本次結果照常寫出
-        for (let v of ['[]', '5', '"ZZMARKER"', '{"reqs":5}', '{"reqs":"x"}', '{"reqs":[null]}', '{"reqs":[5]}']) {
+        for (let v of ['[]', '5', '"ZZMARKER"', '{}', '{"reqs":null}', '{"time":"x","levels":[1]}', '{"reqs":{}}', '{"reqs":5}', '{"reqs":"x"}', '{"reqs":[null]}', '{"reqs":[5]}']) {
             fs.writeFileSync(fpNull, v, 'utf8')
             fs.rmSync(path.join(fd, 'base-out.json'), { force: true })
             assert.deepStrictEqual(await logsOf(fpNull), [`${head}內容不符擷取結果之格式`], v)
             assert.ok(fs.existsSync(path.join(fd, 'base-out.json')), v)
         }
+        //規則: reqs 為空陣列者為有效之擷取結果(上次沒有請求), 照常比對
+        fs.writeFileSync(fpNull, '{"reqs":[]}', 'utf8')
+        let rEmpty
+        let logsEmpty = await withLogs(async () => {
+            rEmpty = await capture(path.join(fd, 'base-out.json'), { url: U, steps: [], launchBrowser: async () => fakeBrowser().browser, fpBase: fpNull })
+        })
+        assert.deepStrictEqual(rEmpty.diff, { nBase: 0, nNow: 0, added: [], removed: [] })
+        assert.ok(!logsEmpty.some((m) => m.includes('上次擷取結果')), logsEmpty.join('\n'))
         //fpBase 為資料夾: 讀取失敗, 原因取首列
         let fpDir = path.join(fd, 'base-dir')
         fs.mkdirSync(fpDir, { recursive: true })

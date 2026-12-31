@@ -1,7 +1,7 @@
 //
 // unit: 文件與程式之同步(README、jsdoc 之 @example、g.mjs、主函數讀取之 opt 鍵)
 //
-// 對應規則(CLAUDE_rulebook.md 之 R12):
+// 對應規則(sgud/rule/rulebook.md 之 R12):
 //   主函數(src/WScanStress.mjs)與 normOpt(src/config.mjs)讀取之每個 opt.<鍵>, 皆在 README〈Options〉表與主函數 jsdoc 之 @param 出現;
 //   README 之範例、主函數 jsdoc 之 @example 與 g.mjs 之範例為同一份程式(僅 import 行不同)
 //

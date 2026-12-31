@@ -299,24 +299,32 @@ export function maskSecrets(text, secrets) {
 
 
 /**
- * 取值之JSON表示(Date為ISO字串，Buffer與帶toJSON者依其結果)並遞迴遮蔽其中各字串(含鍵名)之session值，供序列化前使用
+ * 取值之JSON表示(Date為ISO字串，Buffer與帶toJSON者依其結果)並遞迴遮蔽其中各字串(含鍵名)、數值與BigInt之session值，供序列化前使用
  *
  * 先遮蔽再序列化，使佔位符與原值中需跳脫之字元(引號、反斜線)由JSON.stringify統一處理；對已序列化之JSON字串做字串替換，則會漏掉已跳脫之值，也可能寫出非法JSON
+ *
+ * 數值與BigInt以其文字形式比對，含session值者改為遮蔽後之文字，不含者維持原值
  *
  * @param {*} v 輸入任意值
  * @param {Array} secrets 輸入collectSecrets之結果
  * @returns {*} 回傳遮蔽後之複本，無JSON表示者(如undefined、函數)回傳undefined
- * @throws {Error} 無法轉為JSON者(循環參照、BigInt、toJSON或取值拋錯)拋原錯誤
+ * @throws {Error} 無法轉為JSON者(循環參照、不含session值之BigInt、toJSON或取值拋錯)拋原錯誤
  */
 export function maskDeep(v, secrets) {
     const sm = genSessionMasker(secrets)
+    const maskNum = (x) => {
+        const t = String(x)
+        const m = maskBy(sm, t)
+        return m === t ? x : m
+    }
     const walk = (x) => {
         if (typeof x === 'string') return maskBy(sm, x)
+        if (typeof x === 'number') return maskNum(x)
         if (Array.isArray(x)) return x.map(walk)
         if (x && typeof x === 'object') return Object.fromEntries(Object.entries(x).map(([k, y]) => [maskBy(sm, k), walk(y)]))
         return x
     }
-    const s = JSON.stringify(v)
+    const s = JSON.stringify(v, (k, x) => typeof x === 'bigint' ? maskNum(x) : x) //BigInt 無 JSON 表示, 於序列化時遮蔽
     return s === undefined ? undefined : walk(JSON.parse(s))
 }
 

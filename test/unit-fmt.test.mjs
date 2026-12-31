@@ -93,8 +93,10 @@ describe('fmt: 補空白與取彙總值', function () {
 
     it('labelOf: 顯示名稱只取自有鍵之文字或數字, 其餘為空字串', function () {
         //規則: 未給、繼承之成員、非文字者皆視為未給
-        let lb = { a: '甲', n: 5, z: '', o: { x: 1 }, r: ['x'], u: null, b: true }
-        assert.deepStrictEqual(['a', 'n', 'z', 'o', 'r', 'u', 'b', 'none', 'constructor'].map((k) => labelOf(lb, k)), ['甲', '5', '', '', '', '', '', '', ''])
+        let lb = { a: '甲', n: 5, n0: 0, neg: -1, z: '', o: { x: 1 }, r: ['x'], u: null, b: true, f: false, nan: NaN }
+        assert.deepStrictEqual(['a', 'n', 'neg', 'z', 'o', 'r', 'u', 'b', 'f', 'nan', 'none', 'constructor'].map((k) => labelOf(lb, k)), ['甲', '5', '-1', '', '', '', '', '', '', '', '', ''])
+        //規則: 數字 0 為有效之顯示名稱
+        assert.equal(labelOf(lb, 'n0'), '0')
         for (let v of [null, undefined, 5, []]) assert.equal(labelOf(v, 'a'), '', String(v))
     })
 

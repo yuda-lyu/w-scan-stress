@@ -431,6 +431,20 @@ describe('scenario: maskDeep、maskFile、releaseAll', function () {
         assert.ok(!t.includes(JSON.stringify('ab"cd\\ef-1234').slice(1, -1)), t)
     })
 
+    it('maskDeep: 數值與 BigInt 以文字形式比對, 含 session 值者改為遮蔽後之文字, 不含者維持原數值', function () {
+        let secrets = collectSecrets([{ id: 9988776655, neg: -12345678.5, big: 987654321098765432n, s: '22334455', n: 1234567 }])
+        let src = { id: 9988776655, deep: [{ v: -12345678.5 }, 22334455], big: 987654321098765432n, more: 9988776655123, labels: { api: 9988776655 }, n: 1234567, k: { '9988776655': 1 } }
+        //規則: 數值型之 session 值於 meta.json 內不論以文字或數字寫入皆遮蔽(含於較長之數字者亦同); 長度不足 8 者不遮蔽
+        assert.deepStrictEqual(maskDeep(src, secrets), { id: '<id>', deep: [{ v: '<neg>' }, '<s>'], big: '<big>', more: '<id>123', labels: { api: '<id>' }, n: 1234567, k: { '<id>': 1 } })
+        assert.equal(src.id, 9988776655) //不改動來源物件
+        //規則: 不含 session 值之數值維持原型別與原值, JSON 無法表示者依 JSON 之結果
+        assert.deepStrictEqual(maskDeep({ a: 0, b: -0, c: 1.5, d: 1e21, e: NaN, f: Infinity, g: 99887766 }, secrets), { a: 0, b: 0, c: 1.5, d: 1e21, e: null, f: null, g: 99887766 })
+        assert.deepStrictEqual([maskDeep(9988776655, secrets), maskDeep(7, secrets)], ['<id>', 7])
+        assert.throws(() => maskDeep({ a: 99887766n }, secrets), TypeError)
+        //規則: 沒有須遮蔽之值者全部照舊
+        assert.deepStrictEqual(maskDeep({ id: 9988776655 }, []), { id: 9988776655 })
+    })
+
     it('maskSecrets: JSON 一層與兩層跳脫形(k6 之失敗請求日誌)亦遮蔽為 <鍵>', function () {
         let odd = 'pw"q\\z-unit-987654'
         let secrets = collectSecrets([{ odd }])
