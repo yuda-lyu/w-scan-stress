@@ -28,6 +28,8 @@ else {
     await wait()
     process.stdout.write(`${all.slice(half)} end\n`)
     process.stdout.write(`tail ${entries.map(([, v]) => v).join(' ')}`) //無換行之尾列
+    //FAKE_K6_SLEEP_MS: 多留指定之毫秒, 供父行程之每秒取樣取得樣本
+    if (process.env.FAKE_K6_SLEEP_MS) await new Promise((resolve) => setTimeout(resolve, Number(process.env.FAKE_K6_SLEEP_MS)))
     if (process.env.OUT) {
         const th = { thresholds: { 'rate<=1': { ok: true } } }
         const metrics = { http_req_failed: th, app_errors: th, http_req_duration: th }

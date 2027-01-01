@@ -11,6 +11,7 @@
 //
 import { strict as assert } from 'assert'
 import fs from 'fs'
+import os from 'os'
 import path from 'path'
 import wss from '../src/WScanStress.mjs'
 import { tapSpawn, captureConsole } from './tools/spawnTap.mjs'
@@ -965,6 +966,28 @@ describe('WScanStress: 接線(假 k6)', function () {
         })
     }
 
+    it('sys.json 之取樣: 該級進行中每秒一筆整機用量 {t,cpu,memGb}', async function () {
+        process.env.FAKE_K6_SLEEP_MS = '2300'
+        let r
+        try {
+            let x = await runIt(path.join(fd, 'o-sys-samples'))
+            assert.ok(!x.err, x.err && x.err.message)
+            r = x.r
+        }
+        finally {
+            delete process.env.FAKE_K6_SLEEP_MS
+        }
+        let { sec, samples } = JSON.parse(fs.readFileSync(path.join(r.fdRun, 'smoke', 'sys.json'), 'utf8'))
+        //規則: 每秒取樣(事件迴圈繁忙時可能合併, 故至少 1 筆, 且不多於歷時秒數)
+        assert.ok(samples.length >= 1 && samples.length <= Math.ceil(sec), `${samples.length} samples in ${sec}s`)
+        for (let s of samples) {
+            //規則: 欄位與單位: t 為毫秒時刻, cpu 為 0~100 之整數, memGb 為一位小數之 GB
+            assert.deepStrictEqual(Object.keys(s), ['t', 'cpu', 'memGb'])
+            assert.ok(s.t > 1700000000000 && Number.isInteger(s.cpu) && s.cpu >= 0 && s.cpu <= 100, JSON.stringify(s))
+            assert.ok(s.memGb > 0 && s.memGb <= os.totalmem() / 1024 ** 3 + 0.05 && Math.round(s.memGb * 10) === s.memGb * 10, JSON.stringify(s))
+        }
+    })
+
     it('sys.json 之內容與格式: 固定四鍵、縮排 1 空白之 JSON', async function () {
         let { err, r } = await runIt(path.join(fd, 'o-sys-fmt'))
         assert.ok(!err, err && err.message)
@@ -1127,6 +1150,27 @@ describe('WScanStress: 嚴格讀取、平台與去值(假 k6)', function () {
         assert.deepStrictEqual([tap.calls.length, nFetch, sessions, fs.existsSync(fdo)], [0, 0, 0, false], label)
     }
 
+    it('fdOut 任一段為 Windows 保留名或以點、空白結尾: 啟動任何程式、取 session、建夾之前拒絕', async function () {
+        let n = 0
+        let opt = {
+            scenario,
+            mode: 'smoke',
+            quiet: true,
+            k6Path: fakeExe,
+            getSessions: async () => {
+                n++
+                return []
+            },
+        }
+        tap.calls.length = 0
+        let base = path.join(fd, 'win-name')
+        for (let name of ['out.', 'out ', 'CON', 'nul', path.join('aux', 'out'), path.join('x.', 'out')]) {
+            //規則: 建出之資料夾檔案總管與多數工具刪不掉或指到他處者拒絕, 訊息不帶路徑
+            await assert.rejects(wss(path.join(base, name), opt), /^Error: invalid fdOut: must not contain a name that is reserved on Windows or ends with a dot or space$/, name)
+        }
+        assert.deepStrictEqual([n, tap.calls.length, fs.existsSync(base)], [0, 0, false])
+    })
+
     it('mode 非 level、smoke(大小寫、空白、空字串、布林、數值)即拒, 不施壓', async function () {
         for (let v of ['Smoke', 'smoke ', '', true, 1, 'ZZMARKER']) {
             //規則: mode 給了而不是 'level'、'smoke' 即拒(rulebook R03), 不得改為逐級施壓
@@ -1205,7 +1249,8 @@ describe('WScanStress: 嚴格讀取、平台與去值(假 k6)', function () {
             ['gap', 'ZZMARKER', 'invalid opt.gap: must be a non-negative number'],
             ['batchPerHost', 'ZZMARKER', 'invalid opt.batchPerHost: must be a positive integer'],
             ['gate', 'ZZMARKER', 'invalid opt.gate: must be a readable object'],
-            ['gate', { ZZMARKER: 1 }, 'invalid opt.gate: must only have keys failRate, appErrRate, p95Ms, timeout, nameP95Ms'],
+            ['gate', { zzKey: 1 }, 'invalid opt.gate: must only have keys failRate, appErrRate, p95Ms, timeout, nameP95Ms (unknown key: zzKey)'],
+            ['gate', { 'ZZMARKER x': 1 }, 'invalid opt.gate: must only have keys failRate, appErrRate, p95Ms, timeout, nameP95Ms'],
             ['meta', { a: 1n }, 'invalid opt.meta: must be an object that can be converted to JSON'],
             ['meta', Object.assign([{}].map((o) => Object.assign(o, { ZZMARKER: o }))[0]), 'invalid opt.meta: must be an object that can be converted to JSON'],
             ['meta', { toJSON: () => 'ZZMARKER' }, 'invalid opt.meta: must be an object that can be converted to JSON'],

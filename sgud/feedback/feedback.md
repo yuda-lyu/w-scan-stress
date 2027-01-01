@@ -28,3 +28,4 @@
 | 2026-12-29 | 全域技能 | role-coder-for-validate | #22 低。建議 Step 5(更新需求矩陣)補一句:依裁定或規格逐條修正者,填「已證」前以其限定詞(「給有 X 者」「只放寬」「不得改變其他」)逐一核對改動涵蓋之輸入,限定以外之輸入各有一案斷言維持改前。理由:測試由同一人依自己之理解撰寫時,範圍擴大不會轉紅 | 本套件 sx1833:失敗比例之計法初版連未給 `check.status` 之請求一併改變,全部測試通過;寫 README 時對照裁定才發現並收窄(`test/unit-k6Scenario.test.mjs`〈給有 check.status 者…〉) |
 | 2026-12-31 | 全域技能 | role-coder-for-test | #23 低。建議 §1 第 6 點補一句:以刪除欄位模擬「沒有資料」之夾具,另加一案用真實產物之形狀(欄位在而次數為 0、陣列為空);兩者常走不同分支。理由:本套件對照表之未發出案以刪除指標撰寫,k6 實際輸出為次數 0 加門檻結果,誤判為改善或退步而測試全綠 | `test/unit-compare.test.mjs`〈未發出(次數 0)之分組仍有門檻結果者…〉 |
 | 2026-12-31 | 處置 | 承接 #23 | 已採用:寫入 role-coder-for-test `references/synthetic-data.md` 第 17 點 | 全域技能設定庫 |
+| 2027-01-02 | 處置 | 承接 #21 | 已做:`WScanStress` 於讀 `opt`、取得 k6 與 session 之前以 wsemi `chkPath(fdOut, 'fdOut', { nonBlank: true, winName: true })` 拒絕該類名稱,不另寫判定(R19、README〈Breaking changes〉;測試 `unit-WScanStressFake`) | 主控任務 sd2013 |

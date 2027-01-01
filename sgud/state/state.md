@@ -20,7 +20,7 @@
 
 - ws1221(2026-12-15)後之已知:①連結情境之真實驗證受限於本機:本機無建立符號連結之權限(`EPERM`),`unit-k6` 之真實符號連結案於無權限之機器只印說明而略過;`locateK6Script` 之 `followLink` 已改以替身驗(使 `lstat` 回報為連結、`stat` 仍為檔案),但 `fsExists`/`fsDeleteFileSafe` 對連結之處置(懸空連結視為存在;刪除連結回 error)仍僅依 wsemi 之文件與原始碼推論、本套件無對應案;②`WScanStress.mjs` 之 `fs.mkdirSync`/`fs.rmdirSync`(結果夾之原子保留與空夾移除)、`k6.mjs` 之 `createWriteStream` 為刻意維持(R20),若 wsemi 日後提供同語意之原子建夾函數再評估.
 
-- 第 909 項後仍未做(範圍外):`procStat.mjs` 之測試注入 `opt` 直讀;`fpPending` 尾端分隔字元(如 `'dir/'`)經 `resolve` 後即視為檔名;`opt.meta` 之鍵可覆蓋保留鍵(如給 `scenario: 'x'`)仍未防,惟報告遇形狀不合者只加註、不再失敗(2026-12-29);`capture` 之 `browser.close()` 失敗會取代先前之錯誤.
+- 第 909 項後仍未做(範圍外):`procStat.mjs` 之測試注入 `opt` 直讀;`opt.meta` 之鍵可覆蓋保留鍵(如給 `scenario: 'x'`)仍未防,惟報告遇形狀不合者只加註、不再失敗(2026-12-29);`capture` 之 `browser.close()` 失敗會取代先前之錯誤.
 - `capture` 取不到重新導向(307、308)後請求之二進位本體:瀏覽器介面之 `headers()` 於該請求不含本套件所加之編號(2026-12-29 實測;改前即如此);須改用非同步之 `allHeaders()` 並改寫事件處理之順序,未做(README 已載).
 - 未給 `check.status` 之請求得 200 以外之 2xx、3xx 時,只列於報告〈失敗之檢核〉而不計入安全閘之兩個比例(刻意維持,R06).
 - `fpPending` 之既有內容於寫入前讀一次再寫回:多個行程同時寫同一檔者不保證皆保留(README 已載).
@@ -34,6 +34,8 @@
 - `README.md`〈Breaking changes〉已記 `pidOfPort`/`snapProcs`/`sys.json` 之介面改變(內部模組,不經主函數匯出).
 
 ## 最近一次驗證
+
+- 2027-01-02(sd2013,晚於 1.0.85 之工作樹;外審裁定之修正與共用函數改用):整機取樣改 w-sysmonitor `startSysSampler`(相依 `^1.0.41`)、相對路徑於呼叫當下固定、`fdOut` 保留名與 `capture` 之 `fpOut` 不可寫者先拒、`genBinManifest` 重試與非同步解壓、`capture` 關閉自行啟動之瀏覽器限時(`w-playwright` ^1.0.23;R05、R14、R16、R19,README〈Breaking changes〉之「versions later than 1.0.85」).新行為之 8 案對改前之 `src`、`toolg` 紅;全套 `npm test` 與變異結果見報告 `sd2013-修正報告.md`(主控任務資料夾).
 
 - 2026-12-31(fe1940,晚於 1.0.84 之工作樹;外審 7 條之修正,6 條改程式、1 條改文件〔`maskUrlDef` 之判準〕):`meta.json` 內之數值亦遮蔽(R18)、對照之未發出分組(R13)、`fpBase` 之 `reqs` 須為陣列(R20)、公開函數之必須參數(R21)、`scenario` 之階段內容與 `labels` 之 0(R21).新測試對改前之 `src` 紅 11 案;全套 `npm test` 459 passing、0 failing;有效輸入新舊對拍 444 案 0 處不同;eslint、readme-lint、private-guard、eol-check 通過.行為差異見 README〈Breaking changes〉之「versions later than 1.0.84」;`dist/`、`docs/`、README〈API 一覽〉由發布流程反映.
 

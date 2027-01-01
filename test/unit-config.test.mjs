@@ -379,7 +379,7 @@ describe('config: normOpt 嚴格鍵 × 輸入形態', function () {
             assert.ok(!m.includes('ZZMARKER'), m)
         }
         //規則: gate 之未知子鍵不讀其值即拒(讀取拋錯者亦同一訊息)
-        assert.equal(msgOf({ gate: thrower({}, 'other') }), 'invalid opt.gate: must only have keys failRate, appErrRate, p95Ms, timeout, nameP95Ms')
+        assert.equal(msgOf({ gate: thrower({}, 'other') }), 'invalid opt.gate: must only have keys failRate, appErrRate, p95Ms, timeout, nameP95Ms (unknown key: other)')
     })
 
     it('繼承之鍵不生效(只讀自有屬性)', function () {
@@ -402,17 +402,22 @@ describe('config: normOpt 嚴格鍵 × 輸入形態', function () {
         assert.deepStrictEqual(rGate, base)
     })
 
-    it('gate: 未知之子鍵即拒(列出可用鍵名, 不帶所給之鍵名與值), 結果之鍵序同 GATE(meta.json 之格式)', function () {
+    it('gate: 未知之子鍵即拒(列出可用鍵名, 鍵名為識別字者附於訊息尾, 不帶值), 結果之鍵序同 GATE(meta.json 之格式)', function () {
         //規則: 有效設定之結果檔格式不變: gate 寫入 meta.json 之鍵序為 GATE 之鍵序
         assert.deepStrictEqual(Object.keys(normOpt({}).gate), Object.keys(GATE))
         assert.deepStrictEqual(Object.keys(normOpt({ gate: { p95Ms: 1, failRate: 0.1 } }).gate), Object.keys(GATE))
-        //規則: 未知之子鍵(如打錯之鍵名)即拒, 不得靜默改用預設門檻; 訊息為固定詞彙(V19、V20)
+        //規則: 未知之子鍵(如打錯之鍵名)即拒, 不得靜默改用預設門檻; 訊息為固定詞彙(V19、V20), 尾附識別字形之鍵名(不逾 32 字元)
+        let base = 'invalid opt.gate: must only have keys failRate, appErrRate, p95Ms, timeout, nameP95Ms'
         for (let gate of [{ failrate: 0 }, { failRate: 0.1, other: 1 }, { ZZMARKER: undefined }, { p95MS: null }, { 'constructor': 1 }, { debug: true }, { funLog: () => {} }]) {
-            let m = msgOf({ gate })
-            assert.equal(m, 'invalid opt.gate: must only have keys failRate, appErrRate, p95Ms, timeout, nameP95Ms')
+            let key = Object.keys(gate).find((k) => !Object.keys(GATE).includes(k))
+            assert.equal(msgOf({ gate }), `${base} (unknown key: ${key})`)
+        }
+        //規則: 非識別字或過長之鍵名不回顯
+        for (let gate of [{ 'a b': 1 }, { 'C:\\x': 1 }, { ['k'.repeat(33)]: 1 }]) {
+            assert.equal(msgOf({ gate }), base)
         }
         //規則: 列出之可用鍵名即 GATE 之全部鍵
-        assert.deepStrictEqual(msgOf({ gate: { x: 1 } }).replace(/^.*keys /, '').split(', '), Object.keys(GATE))
+        assert.deepStrictEqual(msgOf({ gate: { x: 1 } }).replace(/^.*keys /, '').replace(/ \(unknown key: x\)$/, '').split(', '), Object.keys(GATE))
         //規則: 已知子鍵給undefined、null者視為未給, 取預設
         assert.deepStrictEqual(normOpt({ gate: { failRate: undefined, timeout: null } }).gate, GATE)
     })

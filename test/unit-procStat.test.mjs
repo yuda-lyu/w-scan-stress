@@ -9,11 +9,11 @@
 //             snapProcs 一次取樣只列舉一次行程
 //   snapProcs: 依行程鍵名對埠號取各行程之資源; 無人監聽為 null, 查詢監聽者失敗為 { error }; 多個行程監聽同一埠取 PID 最小者
 //   listSnapErrors: 列出查詢監聽者失敗之行程
-//   startSampler: 每秒取樣整機處理器使用率與記憶體, 停止後不再取樣
+//   toSysSample: w-sysmonitor 之整機取樣轉為 sys.json 之欄位與單位
 //
 import { strict as assert } from 'assert'
 import net from 'net'
-import { pidOfPort, procStat, snapProcs, listSnapErrors, startSampler } from '../src/procStat.mjs'
+import { pidOfPort, procStat, snapProcs, listSnapErrors, toSysSample } from '../src/procStat.mjs'
 import { row, ns, BG, ps, ok, err, fakeExec } from './tools/portExec.mjs'
 import { tapSpawn } from './tools/spawnTap.mjs'
 
@@ -348,20 +348,14 @@ describe('procStat', function () {
         assert.deepEqual(listSnapErrors(undefined), [])
     })
 
-    it('startSampler: 每秒取樣整機處理器與記憶體, 停止後不再取樣', async function () {
-        let stop = startSampler()
-        await new Promise((resolve) => setTimeout(resolve, 2300))
-        let samples = stop()
-        //規則: 每秒取樣一次(2.3 秒內預期 2 筆; 事件迴圈繁忙時計時器可能合併, 故至少 1 筆)
-        assert.ok(samples.length >= 1, `samples=${samples.length}`)
-        for (let s of samples) {
-            //規則: 取樣含時間、處理器使用率(0~100)與記憶體使用量(GB)
-            assert.ok(s.t > 0 && s.cpu >= 0 && s.cpu <= 100 && s.memGb > 0, JSON.stringify(s))
-        }
-        //規則: 停止後不再取樣
-        let n = samples.length
-        await new Promise((resolve) => setTimeout(resolve, 1300))
-        assert.equal(samples.length, n)
+    it('toSysSample: 整機取樣轉為 sys.json 之 {t,cpu,memGb}(cpu 百分比整數, memGb 一位小數)', function () {
+        let gb = 1024 * 1024 * 1024
+        //規則: cpu 為 cpuRatio(0~1)之百分比四捨五入; memGb 為使用量(byte)換算之 GB, 一位小數; 只留此三鍵
+        assert.deepStrictEqual(toSysSample({ t: 5, cpuRatio: 0.254, memUsed: 8 * gb, memTotal: 16 * gb }), { t: 5, cpu: 25, memGb: 8 })
+        assert.deepStrictEqual(toSysSample({ t: 6, cpuRatio: 0.256, memUsed: 11093159936, memTotal: 16 * gb }), { t: 6, cpu: 26, memGb: 10.3 })
+        assert.deepStrictEqual(toSysSample({ t: 7, cpuRatio: 1, memUsed: 10.36 * gb, memTotal: 16 * gb }), { t: 7, cpu: 100, memGb: 10.4 })
+        //規則: 無從計算使用率(null)者記 0
+        assert.deepStrictEqual(toSysSample({ t: 8, cpuRatio: null, memUsed: 0, memTotal: 0 }), { t: 8, cpu: 0, memGb: 0 })
     })
 
 })

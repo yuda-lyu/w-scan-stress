@@ -12,7 +12,8 @@
 // 僅支援 Windows(k6 之 Windows 版; 依埠找行程經 wsemi 之 execProcessPortPids(netstat、Get-NetTCPConnection), 行程之資源經 wsemi 之 execProcessList 取得)。
 import fs from 'node:fs'
 import os from 'node:os'
-import { join, resolve, basename, parse } from 'node:path'
+import { join, basename, parse } from 'node:path'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import date2str from 'wsemi/src/date2str.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
@@ -29,7 +30,8 @@ import { normOpt } from './config.mjs'
 import ensureBins from './ensureBins.mjs'
 import { validateScenario, summarizeScenario, countMissingKeys, stringifySessions, collectSecrets, maskSecrets, maskDeep, maskFile, releaseAll, writeError, errReason } from './scenario.mjs'
 import { locateK6Script, k6Version, runK6, gateTriggered } from './k6.mjs'
-import { snapProcs, listSnapErrors, startSampler } from './procStat.mjs'
+import startSysSampler from 'w-sysmonitor/src/startSysSampler.mjs'
+import { snapProcs, listSnapErrors, toSysSample } from './procStat.mjs'
 import { buildReport } from './report.mjs'
 import { objOf } from './fmt.mjs'
 
@@ -239,8 +241,9 @@ async function WScanStress(fdOut, opt = {}) {
     //僅支援 Windows: 先於任何下載、寫檔、取 session(k6 之 Windows 版, 他平台下載後才以解壓錯誤失敗, 看不出是平台問題)
     if (process.platform !== 'win32') throw new Error('operating system is not windows')
 
-    //必須參數 fdOut 為寫入目標: 非字串、空字串、純空白、含 NUL 即拒, 先於讀 opt、取得 k6、取 session、建立資料夾
-    const msgFdOut = chkPath(fdOut, 'fdOut', { nonBlank: true })
+    //必須參數 fdOut 為寫入目標: 非字串、空字串、純空白、含 NUL、任一段為 Windows 保留名或以點、空白結尾(建出之資料夾檔案總管與多數工具刪不掉或指到他處)即拒,
+    //先於讀 opt、取得 k6、取 session、建立資料夾
+    const msgFdOut = chkPath(fdOut, 'fdOut', { nonBlank: true, winName: true })
     if (msgFdOut) throw new Error(msgFdOut)
 
     //0) opt, 固定之情境先檢查格式(不下載 k6、不取 session)
@@ -256,12 +259,14 @@ async function WScanStress(fdOut, opt = {}) {
     if (!buildScenario && !scenario) throw new Error('invalid opt.scenario: must be an object when opt.buildScenario is not given')
     if (!buildScenario) validateScenario(scenario)
     const { mode, levels, ramp, dur, gap, batchPerHost, gate, label, procPorts } = normOpt(opt, rd)
-    const outDir = resolve(fdOut)
+    //各路徑於任何等待之前定案為絕對路徑(呼叫端其後切換工作目錄不影響); 皆已先以原字串檢測, 訊息不用轉換後者
+    const outDir = fsGetAbsPath(fdOut)
     const quiet = rd('quiet', false, (v) => typeof v === 'boolean', 'a boolean', 'false')
     //k6Path(啟動之執行檔)、offline(是否連網)給了而無效即拒絕, 不改用預設; k6Path 為空字串者視為未給
     const k6Path = rd.strict('k6Path', '', (v) => typeof v === 'string', 'a string')
     const offline = rd.strict('offline', false, (v) => typeof v === 'boolean', 'a boolean')
     const fpPending = rd.read('fpPending')
+    const fpPendingAbs = fpPending ? fsGetAbsPath(fpPending) : ''
     const labels = rd('labels', {}, (v) => isPlainObj(v) && jsonOf(v) !== null, 'an object', '{}')
     const metaIn = rd('meta', {}, (v) => typeof v === 'function' || isPlainObj(v), 'an object or a function', '{}')
     //meta 直接給物件者須能寫入 meta.json: 於此拒絕, 不等到取得 session 之後; 由函數產生者於取得時才知, 依其後之失敗處置
@@ -281,7 +286,7 @@ async function WScanStress(fdOut, opt = {}) {
     log('════════════════════════════════════════════')
 
     //1) k6, 取得後確認可執行(不可執行即於取 session 前拋錯)
-    let k6Exe = k6Path ? resolve(k6Path) : ''
+    let k6Exe = k6Path ? fsGetAbsPath(k6Path) : ''
     if (k6Exe) {
         if (!fsExists(k6Exe)) throw new Error('invalid opt.k6Path: must be an existing file')
     }
@@ -322,7 +327,7 @@ async function WScanStress(fdOut, opt = {}) {
         log(`已釋放 ${Math.max(0, ss.length - rest.length)}/${ss.length} 個 session`)
         if (rest.length > 0) {
             const targets = [
-                { fp: fpPending ? resolve(fpPending) : '', at: ' opt.fpPending 指定之檔' },
+                { fp: fpPendingAbs, at: ' opt.fpPending 指定之檔' },
                 { fp: join(fdRun, 'sessions_pending.json'), at: '結果資料夾之 sessions_pending.json' },
             ]
             savePending(rest, targets.filter((t, i) => t.fp && targets.findIndex((u) => u.fp === t.fp) === i), log)
@@ -417,7 +422,7 @@ async function WScanStress(fdOut, opt = {}) {
 
             const procBefore = snapProcs(procPorts)
             for (const s of listSnapErrors(procBefore)) log(`施壓前查詢監聽行程失敗(該行程之資源不記錄) ${s}`)
-            const stopSampler = startSampler()
+            const sampler = startSysSampler()
             const t0 = Date.now()
             let code = null
             let samples = []
@@ -439,7 +444,7 @@ async function WScanStress(fdOut, opt = {}) {
                 }, fdLevel, quiet, secrets)
             }
             finally {
-                samples = stopSampler()
+                samples = sampler.stop().map(toSysSample)
                 //k6.log 於成功與失敗(runK6 reject)之路徑皆須遮蔽: 失敗時已落盤之部分日誌亦可能含 session 之值
                 try {
                     maskFile(fpLog, secrets)

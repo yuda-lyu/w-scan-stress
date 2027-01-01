@@ -200,12 +200,13 @@ test()
 | `offline` | 不連網，只用快取與 `W_BIN_MIRROR` 鏡像內已備之 k6，預設 `false`（`true` 等同環境變數 `W_BIN_OFFLINE=1`）；非布林值即拒絕 |
 | `procPorts` | 記錄資源之行程鍵名對埠號，例如 `{ api: 8000 }`；依埠找監聽之行程（同一埠有多個行程監聽時取 PID 最小者），於每級施壓前、後各取樣一次（本機 OS 上 netstat 漏列新起之監聽，改以 `Get-NetTCPConnection` 確認，每埠每次約 1 秒）。無人監聽該埠者，`sys.json` 為 `null`、報告資源欄為 `-`；查詢本身失敗者，`sys.json` 為 `{ "error": "<原因>" }`（如 `監聽查詢失敗(netstat none, powershell timeout)`，只含固定詞彙與離開碼），並印於日誌、列於報告該級明細（壓測照常完成）。鍵名不得為 `__proto__`（即拒絕） |
 | `labels` | 請求分組、計時與行程之顯示名稱（文字或數字，數字 `0` 顯示為 `0`；空文字與其他型別之值視為未給） |
-| `meta` | 附加於 meta.json 之使用方資訊物件，或於取得 session 與情境後產生之函數（傳入 `{ sessions, scenario }`；回傳值之判定同直接給值：非一般物件者不附加）；不得含 session 之值。以其 JSON 表示寫入（`Date` 為 ISO 字串，帶 `toJSON` 者依其結果）；直接給物件而無法轉為 JSON（循環參照、`BigInt`）者，於取得 k6 與 session 之前拒絕 |
+| `meta` | 附加於 meta.json 之使用方資訊物件，或於取得 session 與情境後產生之函數（傳入 `{ sessions, scenario }`；回傳值之判定同直接給值：非一般物件者不附加）；不得含 session 之值。以其 JSON 表示寫入（`Date` 為 ISO 字串，帶 `toJSON` 者依其結果）；直接給物件而無法轉為 JSON（循環參照、`BigInt`）者，於取得 k6 與 session 之前拒絕。帶 `toJSON` 而其結果非物件（字串、數字、陣列、`null`）者：直接給值時同樣於施壓前拒絕；由函數回傳時不附加、照常施壓 |
 | `quiet` | 不將 k6 之輸出顯示於主控台（一律寫入 k6.log），預設 `false`；顯示時 session 之值遮蔽為 `<鍵>` |
 | `debug`、`funLog` | `debug: true` 時，可省略之鍵（`gap` 超過上限、`quiet`、`labels`、`meta`）非預期而改用預設即輸出警告（交 `funLog(msg, { fn, reason, key })`，未給則 `console.warn`），預設 `false` |
 
 - `opt` 須為一般物件（只讀其自有屬性，每鍵只讀一次）；`undefined`、`null` 之鍵視為未給。決定施壓內容、寫入目標與執行方式之鍵（`mode`、`levels`、`ramp`、`dur`、`gap`、`batchPerHost`、`gate` 及其子鍵、`label`、`fpPending`、`procPorts`、`k6Path`、`offline`、情境與 session 之函數）給了而無效或讀取拋錯即拒絕；`quiet`、`labels`、`meta` 非預期者視為未給（`meta` 為一般物件而無法轉為 JSON 者即拒絕）。`levels`、`gap`、`batchPerHost`、`gate` 之門檻與 `procPorts` 之值收數字與十進位數字字串（轉為數字使用），不收布林、`'0x10'` 等寫法。`gate`、`procPorts`、情境內之物件欄位與 session 須為一般物件（類別實例、`Map` 等不收）。
-- 拒絕訊息與主控台輸出不帶傳入之值與使用者之路徑：`opt` 之鍵格式為 `invalid opt.<鍵>: must …`（陣列帶索引，如 `invalid opt.levels[1]: …`），情境為 `invalid <位置>: must …`（位置以索引與鍵名指出，如 `invalid phases[0].steps[0][1].url: must be a non-empty string`）。主控台上之報告副本，其首列之結果資料夾路徑改為提示（`report.txt` 與回傳之 `report` 不變）。k6 自己之輸出不在此限：`quiet: false` 時，k6 固定印出之執行資訊含其腳本之完整路徑（`script: …`）；不要印出者給 `quiet: true`。
+- 拒絕訊息與主控台輸出不帶傳入之值與使用者之路徑：`opt` 之鍵格式為 `invalid opt.<鍵>: must …`（陣列帶索引，如 `invalid opt.levels[1]: …`），情境為 `invalid <位置>: must …`（位置以索引與鍵名指出，如 `invalid phases[0].steps[0][1].url: must be a non-empty string`）。主控台上之報告副本，其首列之結果資料夾路徑改為提示（`report.txt` 與回傳之 `report` 不變）。k6 自己之輸出不在此限：`quiet: false` 時，k6 固定印出之執行資訊含其腳本之完整路徑（`script: …`）；不要印出者給 `quiet: true`。例外：`gate` 之未知子鍵，鍵名為識別字且不逾 32 字元者附於訊息尾（`(unknown key: <鍵名>)`）。
+- 路徑：`fdOut`、`fpPending`、`k6Path`（及 `capture` 之 `fpOut`、`fpBase`、`executablePath`）之相對路徑以呼叫當時之工作目錄為準，其後切換工作目錄不影響；回傳值與訊息仍用所給之字串。`fdOut` 任一段以點或空白結尾、或為不帶副檔名之 Windows 保留名（`CON`、`nul` 等）者，於取得 k6 與 session 之前拒絕。
 
 - 安全閘：連線失敗比例超過 5%、內容檢核失敗比例超過 5%，或全部請求 95% 之回應時間超過 8 秒（恰等於上限不算超過；上限設為 `0` 即零容忍），即中止該級（20 秒後開始判斷）且不再加壓；該級無有效彙總（k6 未完整結束）亦視為觸發；單一請求逾 60 秒未回應視為連線失敗。各分組 95% 之回應時間超過 2 秒者於報告標示，不中止。
 - 兩個失敗比例之計法：狀態碼為 200～399 或列於該請求之 `check.status` 者為成功，其餘（含未取得回應）計入連線失敗，故預期之 4xx、5xx 列於 `check.status` 即不計為連線失敗。給有 `check.status` 而狀態碼不符、又未計入連線失敗者（如預期 201 而得 200），以及狀態碼符合而標頭或 JSON 內容不符者，計入內容檢核失敗；每一筆不符之回應只計入其中一個比例。未給 `check.status` 者得 200 以外之 2xx、3xx，只列於報告〈失敗之檢核〉，不計入兩個比例。
@@ -254,6 +255,13 @@ catch (err) {
 - 更新 k6（維護者）：`node toolg/genBinManifest.mjs`（查 k6 官方最新版 → 下載 Windows zip 與廠商公告之 checksums 檔 → 核對 sha256、大小 → 自算解出之 `k6.exe` 之校驗值 → 寫入 `bin/manifest.json`）；`--tag v2.3.0` 指定版本，`--dry` 乾跑（不寫檔，只印結果與相對現行清單之差異）。產生後跑測試，再推 GitHub 主幹即生效；包內基準清單於下次發布時更新。
 
 #### Breaking changes
+- **Paths and early checks** (versions later than 1.0.85):
+  - `fdOut` with a part that ends with a dot or a space, or that is a reserved device name without an extension (`CON`, `nul`, …), is refused before k6 and the sessions are obtained (`invalid fdOut: must not contain a name …`). Before: the sessions were obtained, writing then failed and an empty folder was left. What to do: use another name.
+  - `capture`: an `fpOut` that cannot be written (a folder, a read-only file, a path under a file, a reserved name) is refused before the browser starts (`invalid fpOut: …`). Before: the page was operated first and writing failed afterwards (`無法寫入 擷取結果(fpOut): …`).
+  - Relative paths are resolved against the working directory at the time of the call. Before: `capture` (`fpOut`, `opt.fpBase`) and `opt.fpPending` were resolved after waiting, so changing the working directory during a run wrote to, or read from, another folder. What to do: nothing, unless that behaviour was used on purpose.
+  - A path separator at the end of `opt.fpPending` or `opt.k6Path` is no longer ignored: such an `fpPending` cannot be written, so the sessions go to `sessions_pending.json` in the result folder, and such a `k6Path` cannot be started. Before: it was dropped. What to do: remove the separator.
+  - `capture`: closing the browser that it started has a time limit of about 10 seconds; a browser that does not close is ended and the result is still written. Before: `capture` never returned. A browser given by `launchBrowser` is closed as before. What to do: nothing.
+  - `invalid opt.gate: must only have keys …` ends with ` (unknown key: <name>)` when the unknown key is an identifier of at most 32 characters (wsemi 1.9.134 or later).
 - **Report, comparison and capture** (versions later than 1.0.84):
   - `meta.json`: a session value written as a number (for example `meta: { id: 9988776655 }`) is masked as text (`"<id>"`). Before: only text was masked. What to do: do not read such a value back from `meta.json`; numbers that do not contain a session value are not changed.
   - `buildCompare`: a group that was not sent in one of the two runs is listed in the threshold section as `(未發出)` and `(無法對照)`, the same as in the p95 section. Before: a group with a count of 0 was reported as improved or worse, and a group missing from one of the runs was not listed there. What to do: nothing, unless the text is parsed.
@@ -350,6 +358,7 @@ catch (err) {
 - 預設使用 Playwright 受管之 headless shell。未安裝時先執行 `await wpw.ensureChromium()`（`import wpw from 'w-playwright'`）；**不要用 `npx playwright install`**（依賴樹中他版被提升時會下載到不同版本之瀏覽器）。擷取不自動下載：缺檔時 `capture` reject 帶 `code: 'E_BROWSER_MISSING'` 之錯誤。
 - 離線：於可連網之電腦以同版 `w-playwright` 執行 `ensureChromium()`，把 Playwright 之瀏覽器資料夾（Windows 預設 `%LOCALAPPDATA%\ms-playwright`）複製到目標機，並設環境變數 `PLAYWRIGHT_BROWSERS_PATH` 指向該資料夾（須在載入本套件前設定）。
 - 內網或無法下載受管瀏覽器時，以 `browserChannel: 'chrome'`（或 `'msedge'`）使用本機已安裝之瀏覽器，**須自行安裝 Google Chrome／Microsoft Edge**（`wpw.findSystemChrome()` 或 `wpw.findSystemChrome({ channel: 'msedge' })` 以檔案存在判定位置，不啟動、不代表可啟動）。驗證狀態依 `w-playwright`（2026-11-13，Windows 11，無頭）：Chrome 157.0.8103.78 與 Edge 157.0.4341.46 已驗；有頭、beta／dev／canary 通道與其他版本未驗，不視為已證。本套件之測試不啟動真 Chrome、Edge 或完整 Chromium。
+- 擷取結束時關閉瀏覽器有時限（約 10 秒）：逾時即結束該瀏覽器之行程，擷取結果照常寫出；連行程也無從結束時，以 `關閉瀏覽器失敗(未知原因)` 拒絕而不無限等待。注入之瀏覽器（`launchBrowser`）只呼叫其 `close()`，不限時亦不結束行程，因其可能在他機。
 - **守門參數**：Windows 上 Chromium 153 起，每啟動一個新的瀏覽器根行程，即以無效密碼替目前使用者呼叫一次 `LogonUser`（錯誤密碼次數加 1；本機原則下 10 分鐘內 10 次即鎖定帳號）。經 `w-playwright` 啟動時，命令列一律只含一個 `--disable-features`（Playwright 預設清單＋`AutofillAiWalletPrivatePasses`），停用該功能即不再發生；本套件不提供停用此守門之選項。
 - 不支援環境變數 `PWDEBUG`（inspector 值）與 `SELENIUM_REMOTE_URL`（會使守門失效）：有值即 reject `E_ENV`。
 

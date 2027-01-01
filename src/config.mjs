@@ -88,13 +88,8 @@ const LABEL_MAX = 100
 export function normOpt(opt, rd = getOptReader('w-scan-stress', opt)) {
     const mode = rd.strictEnum('mode', 'level', ['level', 'smoke'])
 
-    //於 check 內複製一次: Array.from 將稀疏陣列之空位轉為 undefined 而被拒, 各元素只讀一次, 檢核之值即使用之值
-    let lv = DEFAULTS.levels
-    rd.strict('levels', DEFAULTS.levels, (v) => {
-        if (!Array.isArray(v)) return false
-        lv = Array.from(v)
-        return lv.length > 0
-    }, 'a non-empty array of positive integers')
+    //strictArr 於檢核時即取副本: 稀疏陣列之空位為 undefined 而被拒, 各元素只讀一次, 檢核之值即使用之值
+    const lv = rd.strictArr('levels', DEFAULTS.levels, { min: 1 }, 'a non-empty array of positive integers')
     const lvs = lv.map((v, i) => {
         if (!iseint(v, { min: 1 })) throw new Error(`invalid opt.levels[${i}]: must be a positive integer`)
         return cint(v)

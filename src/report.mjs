@@ -56,7 +56,7 @@ export function readSummary(fp, name) {
     if (typeof name !== 'string' || !name) throw new Error('invalid name: must be a non-empty string')
     const r = fsReadJson(fp)
     if (r.error) {
-        if (r.error.name === 'SyntaxError') throw new Error(`無法解析 ${name} 指定之彙總: 非合法之 JSON`)
+        if (r.state === 'corrupt') throw new Error(`無法解析 ${name} 指定之彙總: 非合法之 JSON`)
         const code = r.error.code
         throw Object.assign(new Error(`無法讀取 ${name} 指定之彙總: ${code || '讀取失敗'}`), code ? { code } : {})
     }

@@ -1,6 +1,6 @@
 // 資源記錄:各服務(依埠找監聽之行程)之累計處理器時間與記憶體, 以及整機之處理器使用率與記憶體(含 k6 本身)
 // 僅支援 Windows(監聽者之查詢經 wsemi 之 execProcessPortPids: netstat 與 Get-NetTCPConnection; 行程資源經 wsemi 之 execProcessList; 皆以 useSync 同步查詢)
-import os from 'node:os'
+// 整機用量之每秒取樣由 w-sysmonitor 之 startSysSampler 取得, 本檔只轉為 sys.json 之欄位與單位(toSysSample)
 import execProcessPortPids from 'wsemi/src/execProcessPortPids.mjs'
 import execProcessList from 'wsemi/src/execProcessList.mjs'
 import isPidAlive from 'wsemi/src/isPidAlive.mjs'
@@ -118,28 +118,11 @@ export function listSnapErrors(snap) {
 
 
 /**
- * 開始每秒取樣整機之處理器使用率(%)與記憶體使用量(GB)，回傳停止函數，呼叫後回傳取樣陣列[{t,cpu,memGb}]
+ * 將w-sysmonitor之整機取樣轉為sys.json之一筆{t,cpu,memGb}
  *
- * @returns {Function} 回傳停止取樣之函數
+ * @param {Object} s 輸入startSysSampler之一筆樣本{t,cpuRatio,memUsed}
+ * @returns {Object} 回傳{t,cpu,memGb}，cpu為處理器使用率之百分比整數(無從計算者為0)，memGb為記憶體使用量(GB，一位小數)
  */
-export function startSampler() {
-    const cpuTimes = () => os.cpus().reduce((a, c) => {
-        const t = c.times
-        a.idle += t.idle
-        a.total += t.user + t.nice + t.sys + t.idle + t.irq
-        return a
-    }, { idle: 0, total: 0 })
-    const samples = []
-    let prev = cpuTimes()
-    const tm = setInterval(() => {
-        const cur = cpuTimes()
-        const dt = cur.total - prev.total
-        const cpu = dt > 0 ? (1 - (cur.idle - prev.idle) / dt) * 100 : 0
-        prev = cur
-        samples.push({ t: Date.now(), cpu: Math.round(cpu), memGb: Math.round((os.totalmem() - os.freemem()) / 1024 / 1024 / 102.4) / 10 })
-    }, 1000)
-    return () => {
-        clearInterval(tm)
-        return samples
-    }
+export function toSysSample(s) {
+    return { t: s.t, cpu: Math.round((s.cpuRatio ?? 0) * 100), memGb: Math.round(s.memUsed / 1024 / 1024 / 102.4) / 10 }
 }

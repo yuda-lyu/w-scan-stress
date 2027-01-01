@@ -17,7 +17,8 @@
 //   (「實擷」需受管之 headless shell: 未安裝時先執行 await wpw.ensureChromium(); 本檔不啟動真 Chrome、Edge 或完整 Chromium)
 //
 import { strict as assert } from 'assert'
-import { EventEmitter } from 'events'
+import { EventEmitter, once } from 'events'
+import { spawn } from 'child_process'
 import fs from 'fs'
 import http from 'http'
 import path from 'path'
@@ -620,10 +621,47 @@ describe('capture: 事件處理(假瀏覽器, 不需 playwright 之瀏覽器)', 
         assert.deepStrictEqual(fs.readdirSync(fd).filter((x) => x.endsWith('.tmp')), [])
     })
 
-    it('擷取結果之目標為資料夾: 以寫入器之原因拒絕, 不帶路徑', async function () {
-        let fpOut = path.join(fd, 'isdir')
-        fs.mkdirSync(fpOut, { recursive: true })
-        let err = await capture(fpOut, { url: U, launchBrowser: async () => fakeBrowser().browser, steps: [] }).then(() => null, (e) => e)
+    it('擷取結果之目標寫不進去(資料夾、唯讀、上層是檔案、保留名): 啟動瀏覽器之前即拒絕, 不帶路徑', async function () {
+        let fpDir = path.join(fd, 'isdir')
+        fs.mkdirSync(fpDir, { recursive: true })
+        let fpRo = path.join(fd, 'ro.json')
+        fs.writeFileSync(fpRo, 'old')
+        fs.chmodSync(fpRo, 0o444)
+        let n = 0
+        let launchBrowser = async () => {
+            n++
+            return fakeBrowser().browser
+        }
+        let cases = [
+            [fpDir, 'invalid fpOut: must be a file or not exist'],
+            [fpRo, 'invalid fpOut: must not be read-only'],
+            [path.join(fpRo, 'x.json'), 'invalid fpOut: must be under a folder'],
+            [path.join(fd, 'CON'), 'invalid fpOut: must not contain a name that is reserved on Windows or ends with a dot or space'],
+        ]
+        try {
+            for (let [fp, msg] of cases) {
+                let err = await capture(fp, { url: U, launchBrowser, steps: [] }).then(() => null, (e) => e)
+                //規則: 寫不進去者先於啟動瀏覽器拒絕, 訊息不帶路徑
+                assert.equal(err && err.message, msg)
+            }
+        }
+        finally {
+            fs.chmodSync(fpRo, 0o666)
+        }
+        assert.equal(n, 0)
+        //規則: 既有內容不動
+        assert.deepStrictEqual(fs.readdirSync(fpDir), [])
+        assert.equal(fs.readFileSync(fpRo, 'utf8'), 'old')
+        //規則: 上層資料夾不存在者照常(寫入時建立)
+        let fpNew = path.join(fd, 'no-such', 'dir', 'out.json')
+        await capture(fpNew, { url: U, launchBrowser, steps: [] })
+        assert.ok(fs.existsSync(fpNew))
+    })
+
+    it('擷取期間目標變成資料夾: 以寫入器之原因拒絕, 不帶路徑', async function () {
+        let fpOut = path.join(fd, 'becomes-dir')
+        let steps = [{ name: 'entry', run: () => fs.mkdirSync(fpOut) }]
+        let err = await capture(fpOut, { url: U, launchBrowser: async () => fakeBrowser().browser, steps }).then(() => null, (e) => e)
         //規則: 寫入器回字串原因者原樣併入訊息(不帶路徑), 資料夾內容不動
         assert.equal(err && err.message, '無法寫入 擷取結果(fpOut): invalid fp: must be a file or not exist')
         assert.deepStrictEqual(fs.readdirSync(fpOut), [])
@@ -945,6 +983,21 @@ describe('capture: 事件處理(假瀏覽器, 不需 playwright 之瀏覽器)', 
         assert.equal(got.url, U)
     })
 
+    it('擷取結果檔: 頂層欄位為 time、url、nStatic、failedSteps、reqs, 以 1 格縮排; fpBase 指向不存在之檔者不比對亦不提示', async function () {
+        let r
+        let logs = await withLogs(async () => {
+            r = await capture(path.join(fd, 'shape.json'), { url: U, steps: [], launchBrowser: async () => fakeBrowser().browser, fpBase: path.join(fd, 'base-none.json') })
+        })
+        let t = fs.readFileSync(r.fpOut, 'utf8')
+        let j = JSON.parse(t)
+        assert.deepStrictEqual(Object.keys(j), ['time', 'url', 'nStatic', 'failedSteps', 'reqs'])
+        assert.match(j.time, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+        assert.ok(t.startsWith('{\n "time": '))
+        //規則: 沒有上次之結果者不比對
+        assert.equal(r.diff, null)
+        assert.deepStrictEqual(logs.filter((m) => m.includes('上次擷取結果')), [])
+    })
+
     it('fpBase 無法讀取或內容為空: 以固定文字加原因之首列提示, 不比對', async function () {
         let logsOf = async (fpBase) => {
             let logs = await withLogs(async () => {
@@ -1095,6 +1148,56 @@ describe('capture: 啟動經 w-playwright(接線; 以 setBrowserTypeForTest 之�
         assert.deepEqual(seen[0].args, wpw.getChromiumLaunchOptions({ headless: true }).args)
         //規則: 擷取結束時關閉瀏覽器
         assert.equal(browser.closed, true)
+    })
+
+    //hungBrowser, close() 永不返回而仍連線之瀏覽器; pid 為 CDP 所回之主行程識別碼(未給者取不到)
+    let hungBrowser = (pid) => {
+        let browser = Object.assign(new EventEmitter(), fakeBrowser())
+        browser.up = true
+        browser.isConnected = () => browser.up
+        browser.close = () => new Promise(() => {})
+        browser.nCdp = 0
+        browser.newBrowserCDPSession = async () => {
+            browser.nCdp++
+            return { send: async () => ({ processInfo: pid ? [{ type: 'browser', id: pid }] : [] }), detach: async () => {} }
+        }
+        return browser
+    }
+
+    it('自行啟動之瀏覽器卡住而關不掉: 限時後結束其行程, 擷取結果照常寫出(R16)', async function () {
+        //以真的子行程扮演瀏覽器之主行程
+        let child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true })
+        await once(child, 'spawn')
+        let browser = hungBrowser(child.pid)
+        let exited = once(child, 'exit').then(() => {
+            browser.up = false
+            browser.emit('disconnected')
+        })
+        try {
+            let r = await withFake(async () => browser, () => capture(path.join(fd, 'hung.json'), { url: U, steps }))
+            await exited
+            assert.deepEqual(JSON.parse(fs.readFileSync(r.fpOut, 'utf8')).reqs, [])
+        }
+        finally {
+            child.kill()
+        }
+    })
+
+    it('自行啟動之瀏覽器關不掉又無從結束其行程者: 限時後以「關閉瀏覽器失敗」reject, 不無限等待(R16)', async function () {
+        let browser = hungBrowser(0)
+        let err = await withFake(async () => browser, () => capture(path.join(fd, 'hung0.json'), { url: U, steps })).then(() => null, (e) => e)
+        assert.equal(err.message, '關閉瀏覽器失敗(未知原因)')
+        assert.equal(err.cause.message, 'close browser: no-pid')
+    })
+
+    it('使用方注入之瀏覽器: 只呼叫其 close(), 不取其行程識別碼亦不結束行程(可能在他機)', async function () {
+        let browser = hungBrowser(0)
+        let n = 0
+        browser.close = async () => {
+            n++
+        }
+        await capture(path.join(fd, 'inj.json'), { url: U, steps, launchBrowser: async () => browser })
+        assert.deepEqual([n, browser.nCdp], [1, 0])
     })
 
     it('opt.headless、browserChannel、executablePath: 轉傳給 w-playwright(msedge 為 w-playwright 已驗之通道)', async function () {
